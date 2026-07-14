@@ -8,10 +8,7 @@ import cv2
 class USBCamera(object):
     def __init__(self, device=0, width=1280, height=720, fps=10, use_mjpg=True):
         self.device = int(device)
-        backend = getattr(cv2, "CAP_V4L2", 0)
-        self.cap = cv2.VideoCapture(self.device, backend)
-        if not self.cap.isOpened():
-            self.cap = cv2.VideoCapture(self.device)
+        self.cap = cv2.VideoCapture(self.device)
         if not self.cap.isOpened():
             raise RuntimeError("無法開啟 USB Camera：/dev/video{}".format(self.device))
 
