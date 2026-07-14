@@ -48,19 +48,20 @@ def manual_points(frame):
 
 
 def select_rect(image, title):
-    """OpenCV 3.2-compatible mouse-drag ROI selector.
+    """OpenCV 3.2-compatible ROI selector with mouse-only confirmation.
 
-    Left-drag selects a rectangle. Enter/Space confirms, r resets,
-    c/ESC cancels. This replaces cv2.selectROI, which is unavailable
-    in some Jetson OpenCV 3.2 Python builds.
+    Left-drag one digit. Releasing the left mouse button confirms
+    automatically. No Enter, Space, or r key is required.
+    ESC/c cancels the whole calibration.
     """
     print("請框選：{}".format(title))
-    print("滑鼠左鍵拖曳；Enter/Space 確認；r 重選；c/ESC 取消")
+    print("左鍵按住拖曳；放開左鍵後自動確認；c/ESC 取消")
 
     state = {
         "drawing": False,
         "start": None,
         "end": None,
+        "done": False,
     }
 
     def callback(event, x, y, flags, param):
@@ -68,11 +69,31 @@ def select_rect(image, title):
             state["drawing"] = True
             state["start"] = (x, y)
             state["end"] = (x, y)
+            state["done"] = False
+
         elif event == cv2.EVENT_MOUSEMOVE and state["drawing"]:
             state["end"] = (x, y)
+
         elif event == cv2.EVENT_LBUTTONUP and state["drawing"]:
             state["drawing"] = False
             state["end"] = (x, y)
+            state["done"] = True
+
+    def get_rect():
+        if state["start"] is None or state["end"] is None:
+            return None
+
+        x1, y1 = state["start"]
+        x2, y2 = state["end"]
+        left, right = sorted((int(x1), int(x2)))
+        top, bottom = sorted((int(y1), int(y2)))
+        width = right - left
+        height = bottom - top
+
+        if width < 5 or height < 5:
+            return None
+
+        return [left, top, width, height]
 
     window_name = "select digit ROI"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
@@ -83,10 +104,10 @@ def select_rect(image, title):
             canvas = image.copy()
             cv2.putText(
                 canvas,
-                "Drag ROI | Enter/Space: OK | r: reset | c/ESC: cancel",
+                "Left drag one digit; release mouse to confirm | ESC: cancel",
                 (15, 28),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.60,
+                0.52,
                 (0, 0, 255),
                 2,
             )
@@ -97,34 +118,24 @@ def select_rect(image, title):
                 cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 255, 0), 2)
 
             cv2.imshow(window_name, canvas)
-            key = cv2.waitKey(20) & 0xFF
 
-            if key in (ord("r"), ord("R")):
+            if state["done"]:
+                rect = get_rect()
+                if rect is not None:
+                    print("已確認 ROI：x={}, y={}, w={}, h={}".format(*rect))
+                    return rect
+
+                print("框選範圍太小，請重新按住左鍵拖曳。")
                 state["drawing"] = False
                 state["start"] = None
                 state["end"] = None
-                continue
+                state["done"] = False
 
+            key = cv2.waitKey(20) & 0xFF
             if key in (27, ord("c"), ord("C")):
                 return None
-
-            if key in (10, 13, 32):
-                if state["start"] is None or state["end"] is None:
-                    print("尚未框選，請先用滑鼠拖曳。")
-                    continue
-                x1, y1 = state["start"]
-                x2, y2 = state["end"]
-                left, right = sorted((int(x1), int(x2)))
-                top, bottom = sorted((int(y1), int(y2)))
-                width = right - left
-                height = bottom - top
-                if width <= 1 or height <= 1:
-                    print("框選範圍太小，請按 r 後重選。")
-                    continue
-                return [left, top, width, height]
     finally:
         cv2.destroyWindow(window_name)
-
 
 def choose_best_frame(frames):
     if not frames:
