@@ -48,13 +48,82 @@ def manual_points(frame):
 
 
 def select_rect(image, title):
-    print("請框選：{}；Enter/Space 確認，c/ESC 取消".format(title))
-    rect = cv2.selectROI(title, image, fromCenter=False, showCrosshair=True)
-    cv2.destroyWindow(title)
-    values = [int(v) for v in rect]
-    if values[2] <= 0 or values[3] <= 0:
-        return None
-    return values
+    """OpenCV 3.2-compatible mouse-drag ROI selector.
+
+    Left-drag selects a rectangle. Enter/Space confirms, r resets,
+    c/ESC cancels. This replaces cv2.selectROI, which is unavailable
+    in some Jetson OpenCV 3.2 Python builds.
+    """
+    print("請框選：{}".format(title))
+    print("滑鼠左鍵拖曳；Enter/Space 確認；r 重選；c/ESC 取消")
+
+    state = {
+        "drawing": False,
+        "start": None,
+        "end": None,
+    }
+
+    def callback(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            state["drawing"] = True
+            state["start"] = (x, y)
+            state["end"] = (x, y)
+        elif event == cv2.EVENT_MOUSEMOVE and state["drawing"]:
+            state["end"] = (x, y)
+        elif event == cv2.EVENT_LBUTTONUP and state["drawing"]:
+            state["drawing"] = False
+            state["end"] = (x, y)
+
+    window_name = "select digit ROI"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback(window_name, callback)
+
+    try:
+        while True:
+            canvas = image.copy()
+            cv2.putText(
+                canvas,
+                "Drag ROI | Enter/Space: OK | r: reset | c/ESC: cancel",
+                (15, 28),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.60,
+                (0, 0, 255),
+                2,
+            )
+
+            if state["start"] is not None and state["end"] is not None:
+                x1, y1 = state["start"]
+                x2, y2 = state["end"]
+                cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 255, 0), 2)
+
+            cv2.imshow(window_name, canvas)
+            key = cv2.waitKey(20) & 0xFF
+
+            if key in (ord("r"), ord("R")):
+                state["drawing"] = False
+                state["start"] = None
+                state["end"] = None
+                continue
+
+            if key in (27, ord("c"), ord("C")):
+                return None
+
+            if key in (10, 13, 32):
+                if state["start"] is None or state["end"] is None:
+                    print("尚未框選，請先用滑鼠拖曳。")
+                    continue
+                x1, y1 = state["start"]
+                x2, y2 = state["end"]
+                left, right = sorted((int(x1), int(x2)))
+                top, bottom = sorted((int(y1), int(y2)))
+                width = right - left
+                height = bottom - top
+                if width <= 1 or height <= 1:
+                    print("框選範圍太小，請按 r 後重選。")
+                    continue
+                return [left, top, width, height]
+    finally:
+        cv2.destroyWindow(window_name)
 
 
 def choose_best_frame(frames):
@@ -105,6 +174,15 @@ def main():
         quad = manual_points(frame)
     if quad is None:
         raise RuntimeError("未取得面板四角")
+
+    # Save the calibrated panel corners as a normalized fallback.
+    # This allows run_once.py to work when automatic panel detection fails,
+    # as long as the camera and thermometer stay in approximately the same place.
+    frame_height, frame_width = frame.shape[:2]
+    panel_cfg["fallback_quad_norm"] = [
+        [float(point[0]) / float(frame_width), float(point[1]) / float(frame_height)]
+        for point in np.asarray(quad, dtype=np.float32).reshape(4, 2)
+    ]
 
     panel, _ = warp_panel(frame, quad, panel_cfg["width"], panel_cfg["height"])
     cv2.imwrite("calibration_panel.jpg", panel)

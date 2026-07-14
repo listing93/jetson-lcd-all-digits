@@ -3,10 +3,27 @@ from __future__ import print_function
 
 from collections import Counter
 import copy
+import numpy as np
 
 from .panel import find_panel_quad, warp_panel
 from .quality import quality_metrics, acceptable
 from .reader import read_panel, annotate_panel
+
+
+def _fallback_quad(frame, panel_cfg):
+    normalized = panel_cfg.get("fallback_quad_norm")
+    if not normalized or len(normalized) != 4:
+        return None
+    try:
+        height, width = frame.shape[:2]
+        points = []
+        for point in normalized:
+            if len(point) != 2:
+                return None
+            points.append([float(point[0]) * width, float(point[1]) * height])
+        return np.asarray(points, dtype=np.float32)
+    except (TypeError, ValueError):
+        return None
 
 
 def process_frame(frame, config):
@@ -17,6 +34,10 @@ def process_frame(frame, config):
         min_area_ratio=float(panel_cfg.get("min_area_ratio", 0.05)),
         max_area_ratio=float(panel_cfg.get("max_area_ratio", 0.92)),
     )
+    locator_mode = "auto"
+    if quad is None:
+        quad = _fallback_quad(frame, panel_cfg)
+        locator_mode = "fallback"
     if quad is None:
         return {"valid": False, "error": "找不到面板矩形", "frame": frame, "panel": None}
 
@@ -47,6 +68,7 @@ def process_frame(frame, config):
         "quad": quad,
         "matrix": matrix,
         "locator_score": locator_score,
+        "locator_mode": locator_mode,
         "error": None if quality_ok else "畫質不合格",
     }
 
