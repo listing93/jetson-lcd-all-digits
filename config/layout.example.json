@@ -1,0 +1,87 @@
+{
+  "panel": {
+    "width": 900,
+    "height": 650,
+    "target_aspect": 1.38,
+    "min_area_ratio": 0.05,
+    "max_area_ratio": 0.92
+  },
+  "quality": {
+    "min_blur": 70.0,
+    "max_glare_ratio": 0.08,
+    "max_dark_ratio": 0.20
+  },
+  "recognition": {
+    "segment_activation_threshold": 0.20,
+    "min_digit_confidence": 0.45
+  },
+  "temporal": {
+    "min_valid_frames": 3,
+    "min_agreement_ratio": 0.70
+  },
+  "fields": [
+    {
+      "name": "temperature_c",
+      "kind": "number",
+      "decimal_places": 1,
+      "valid_min": -20,
+      "valid_max": 80,
+      "slots": [
+        {
+          "name": "temp_tens",
+          "rect": [0, 0, 0, 0],
+          "allow_blank": true
+        },
+        {
+          "name": "temp_ones",
+          "rect": [0, 0, 0, 0]
+        },
+        {
+          "name": "temp_tenths",
+          "rect": [0, 0, 0, 0]
+        }
+      ]
+    },
+    {
+      "name": "clock",
+      "kind": "time",
+      "slots": [
+        {
+          "name": "hour_tens",
+          "rect": [0, 0, 0, 0],
+          "allow_blank": true
+        },
+        {
+          "name": "hour_ones",
+          "rect": [0, 0, 0, 0]
+        },
+        {
+          "name": "minute_tens",
+          "rect": [0, 0, 0, 0]
+        },
+        {
+          "name": "minute_ones",
+          "rect": [0, 0, 0, 0]
+        }
+      ]
+    },
+    {
+      "name": "humidity_pct",
+      "kind": "integer",
+      "valid_min": 0,
+      "valid_max": 100,
+      "slots": [
+        {
+          "name": "humidity_tens",
+          "rect": [0, 0, 0, 0],
+          "allow_blank": true
+        },
+        {
+          "name": "humidity_ones",
+          "rect": [0, 0, 0, 0]
+        }
+      ]
+    }
+  ],
+  "indicators": []
+}

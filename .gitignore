@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+output/*.csv
+output/*.jsonl
+output/evidence/*
+output/rejects/*
+!output/evidence/.gitkeep
+!output/rejects/.gitkeep
+config/layout.local.json

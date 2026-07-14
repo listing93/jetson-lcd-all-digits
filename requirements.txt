@@ -1,0 +1,4 @@
+# Jetson Nano / JetPack 4.x 建議優先使用 apt 套件：
+# sudo apt install python3-opencv python3-numpy
+# 本專案不需要 PyTorch、YOLO 或雲端 API。
+numpy
