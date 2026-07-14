@@ -15,6 +15,7 @@ from src.camera import USBCamera
 from src.reader import load_config
 from src.pipeline import process_frame, aggregate_results
 from src.storage import append_jsonl, append_csv, ensure_dir
+from src.report import generate_report
 
 RUNNING = True
 
@@ -35,7 +36,9 @@ def parse_args():
     parser.add_argument("--burst", type=int, default=12, help="每次取幾張影像")
     parser.add_argument("--burst-fps", type=float, default=5.0, help="burst 內每秒取幾張")
     parser.add_argument("--retries", type=int, default=2, help="未通過時立即重拍次數")
-    parser.add_argument("--save-rejects", action="store_true")
+    parser.add_argument("--save-evidence", action="store_true", help="保存每次成功辨識的圖片")
+    parser.add_argument("--save-rejects", action="store_true", help="保存辨識失敗的圖片")
+    parser.add_argument("--no-report", action="store_true", help="停止時不要自動產生報告")
     return parser.parse_args()
 
 
@@ -62,6 +65,7 @@ def main():
         print("找不到 {}。請先執行校正工具。".format(args.config))
         return 2
     config = load_config(args.config)
+    session_start = datetime.datetime.now().isoformat(timespec="seconds")
     signal.signal(signal.SIGINT, stop_handler)
     signal.signal(signal.SIGTERM, stop_handler)
     ensure_dir("output/evidence")
@@ -100,9 +104,9 @@ def main():
 
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             if best is not None and best.get("annotated") is not None:
-                if record["accepted"]:
+                if record["accepted"] and args.save_evidence:
                     cv2.imwrite(os.path.join("output/evidence", stamp + ".jpg"), best["annotated"])
-                elif args.save_rejects:
+                elif (not record["accepted"]) and args.save_rejects:
                     cv2.imwrite(os.path.join("output/rejects", stamp + ".jpg"), best["annotated"])
 
             remaining = float(args.interval) - (time.time() - cycle_start)
@@ -111,6 +115,20 @@ def main():
                 remaining = float(args.interval) - (time.time() - cycle_start)
 
     print("監控已停止")
+    if not args.no_report:
+        try:
+            report = generate_report(
+                csv_path="output/readings.csv",
+                output_dir="output/reports",
+                start_time=session_start,
+            )
+            print("本次監控報告已產生：")
+            print("  HTML:", report["html"])
+            print("  文字:", report["text"])
+            print("  JSON:", report["json"])
+            print("  本次紀錄筆數:", report["records"])
+        except Exception as exc:
+            print("產生報告失敗：{}".format(exc))
     return 0
 
 
