@@ -19,26 +19,41 @@ DIGIT_PATTERNS = {
     9: (1, 1, 1, 1, 0, 1, 1),
 }
 
-# 以標準化後的寬、高比例表示七個線段的取樣區域。
+# 此溫濕度計的線段較寬、呈梯形，左右直線比一般七段字更靠內。
+# 取樣區刻意避開數字格邊緣，因此數字框可以互相稍微重疊，卻不會
+# 讀到鄰近數字。
 SEGMENT_RECTS = (
-    (0.22, 0.05, 0.78, 0.16),  # A
-    (0.76, 0.14, 0.92, 0.43),  # B
-    (0.76, 0.57, 0.92, 0.86),  # C
-    (0.22, 0.84, 0.78, 0.95),  # D
-    (0.08, 0.57, 0.24, 0.86),  # E
-    (0.08, 0.14, 0.24, 0.43),  # F
-    (0.22, 0.45, 0.78, 0.55),  # G
+    (0.24, 0.05, 0.76, 0.17),  # A
+    (0.57, 0.16, 0.79, 0.43),  # B
+    (0.57, 0.57, 0.79, 0.84),  # C
+    (0.24, 0.83, 0.76, 0.95),  # D
+    (0.21, 0.57, 0.43, 0.84),  # E
+    (0.21, 0.16, 0.43, 0.43),  # F
+    (0.24, 0.44, 0.76, 0.56),  # G
 )
 
 
 def _binarize(gray, inverse=True):
     gray = cv2.resize(gray, (120, 200), interpolation=cv2.INTER_CUBIC)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(6, 6))
+    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(6, 6))
     gray = clahe.apply(gray)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
     method = cv2.THRESH_BINARY_INV if inverse else cv2.THRESH_BINARY
-    binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, method, 31, 7)
-    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
-    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
+    binary = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        method,
+        31,
+        6,
+    )
+    # 不使用較強的 opening，避免把較淡或較細的 LCD 線段刪掉。
+    binary = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_CLOSE,
+        np.ones((3, 3), np.uint8),
+        iterations=1,
+    )
     return gray, binary
 
 
@@ -58,36 +73,65 @@ def _decode_scores(scores, activation_threshold):
     best_digit = None
     best_hamming = 99
     best_distance = 1e9
+
     for digit, pattern in DIGIT_PATTERNS.items():
         hamming = sum(int(a != b) for a, b in zip(bits, pattern))
-        # 連續距離：啟用線段希望高，未啟用希望低。
         distance = 0.0
         for value, expected in zip(scores, pattern):
-            target = 0.55 if expected else 0.03
+            # 實際 LCD 中啟用線段通常約 0.25～0.60；未啟用線段接近 0。
+            target = 0.38 if expected else 0.03
             distance += abs(value - target)
         distance /= 7.0
-        if hamming < best_hamming or (hamming == best_hamming and distance < best_distance):
+        if hamming < best_hamming or (
+            hamming == best_hamming and distance < best_distance
+        ):
             best_digit = digit
             best_hamming = hamming
             best_distance = distance
 
     margins = [abs(value - activation_threshold) for value in scores]
-    margin_score = min(1.0, (sum(margins) / 7.0) / max(activation_threshold, 0.05))
-    confidence = max(0.0, 1.0 - 0.28 * best_hamming - 0.75 * best_distance)
-    confidence = 0.65 * confidence + 0.35 * margin_score
+    margin_score = min(
+        1.0,
+        (sum(margins) / 7.0) / max(activation_threshold, 0.05),
+    )
+    confidence = max(
+        0.0,
+        1.0 - 0.26 * best_hamming - 0.85 * best_distance,
+    )
+    confidence = 0.70 * confidence + 0.30 * margin_score
     return best_digit, float(confidence), bits, int(best_hamming)
 
 
-def decode_digit(image, activation_threshold=0.20):
+def decode_digit(
+    image,
+    activation_threshold=0.15,
+    polarity="dark_on_light",
+):
     if image is None or image.size == 0:
         return {"digit": None, "confidence": 0.0, "error": "empty crop"}
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
+
+    gray = (
+        cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if image.ndim == 3
+        else image.copy()
+    )
+
+    polarity = str(polarity or "dark_on_light").lower()
+    if polarity == "dark_on_light":
+        inverse_options = (True,)
+    elif polarity == "light_on_dark":
+        inverse_options = (False,)
+    else:
+        inverse_options = (True, False)
 
     candidates = []
-    for inverse in (True, False):
+    for inverse in inverse_options:
         normalized, binary = _binarize(gray, inverse=inverse)
         scores = _segment_scores(binary)
-        digit, confidence, bits, hamming = _decode_scores(scores, float(activation_threshold))
+        digit, confidence, bits, hamming = _decode_scores(
+            scores,
+            float(activation_threshold),
+        )
         foreground_ratio = float(np.mean(binary > 0))
         candidates.append({
             "digit": digit,
@@ -101,12 +145,16 @@ def decode_digit(image, activation_threshold=0.20):
             "binary": binary,
         })
 
-    # 七段線段通常只占數字格的一小部分。錯誤極性的二值圖往往會把
-    # 整個背景當作前景，導致「8」被誤選為 blank。對前景比例大於
-    # 50% 的候選加入懲罰，再綜合 Hamming 距離與信心排序。
     def candidate_key(item):
-        occupancy_penalty = max(0.0, item["foreground_ratio"] - 0.50) * 10.0
-        return (item["hamming"] + occupancy_penalty, -item["confidence"])
+        # 正常七段數字的前景通常不會超過整格的一半。
+        occupancy_penalty = max(
+            0.0,
+            item["foreground_ratio"] - 0.42,
+        ) * 12.0
+        return (
+            item["hamming"] + occupancy_penalty,
+            -item["confidence"],
+        )
 
     candidates.sort(key=candidate_key)
     return candidates[0]

@@ -35,13 +35,14 @@
     "max_dark_ratio": 0.35
   },
   "recognition": {
-    "segment_activation_threshold": 0.2,
-    "min_digit_confidence": 0.42,
+    "segment_activation_threshold": 0.15,
+    "min_digit_confidence": 0.35,
     "roi_search_enabled": true,
     "roi_search_trigger_confidence": 0.68,
     "roi_search_shift_x_ratio": 0.035,
     "roi_search_shift_y_ratio": 0.025,
-    "roi_search_expand_ratio": 0.035
+    "roi_search_expand_ratio": 0.035,
+    "digit_polarity": "dark_on_light"
   },
   "temporal": {
     "min_valid_frames": 3,
@@ -66,21 +67,21 @@
       "slot_ratios": [
         [
           0.0,
-          0.02,
-          0.285,
-          0.98
+          0.01,
+          0.325,
+          0.99
         ],
         [
-          0.3,
-          0.02,
-          0.585,
-          0.98
+          0.265,
+          0.01,
+          0.635,
+          0.99
         ],
         [
-          0.69,
-          0.02,
-          0.985,
-          0.98
+          0.655,
+          0.01,
+          0.995,
+          0.99
         ]
       ],
       "slots": [
@@ -131,27 +132,27 @@
       "slot_ratios": [
         [
           0.0,
-          0.02,
-          0.205,
-          0.98
+          0.01,
+          0.24,
+          0.99
         ],
         [
-          0.215,
-          0.02,
-          0.415,
-          0.98
+          0.16,
+          0.01,
+          0.44,
+          0.99
         ],
         [
-          0.585,
-          0.02,
-          0.785,
-          0.98
+          0.56,
+          0.01,
+          0.84,
+          0.99
         ],
         [
-          0.795,
-          0.02,
-          0.995,
-          0.98
+          0.76,
+          0.01,
+          1.0,
+          0.99
         ]
       ],
       "slots": [
@@ -209,15 +210,15 @@
       "slot_ratios": [
         [
           0.0,
-          0.02,
-          0.475,
-          0.98
+          0.01,
+          0.55,
+          0.99
         ],
         [
-          0.515,
-          0.02,
-          0.995,
-          0.98
+          0.45,
+          0.01,
+          1.0,
+          0.99
         ]
       ],
       "slots": [

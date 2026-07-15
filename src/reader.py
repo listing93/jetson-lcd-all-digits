@@ -79,13 +79,15 @@ def _candidate_rects(rect, image_shape, recognition):
 
 
 def _decode_slot(panel, rect, recognition):
-    threshold = float(recognition.get("segment_activation_threshold", 0.20))
+    threshold = float(recognition.get("segment_activation_threshold", 0.15))
+    polarity = recognition.get("digit_polarity", "dark_on_light")
     trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
 
     base_rect = _clamp_rect(rect, panel.shape)
     base = decode_digit(
         crop_rect(panel, base_rect),
         activation_threshold=threshold,
+        polarity=polarity,
     )
     base["selected_rect"] = base_rect
     if float(base.get("confidence", 0.0)) >= trigger:
@@ -96,6 +98,7 @@ def _decode_slot(panel, rect, recognition):
         result = decode_digit(
             crop_rect(panel, candidate_rect),
             activation_threshold=threshold,
+            polarity=polarity,
         )
         result["selected_rect"] = candidate_rect
         current_score = (
