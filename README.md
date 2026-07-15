@@ -1,18 +1,8 @@
-# Jetson Nano LCD Reader v2
+# Jetson Nano LCD Reader 
 
 適用環境：Jetson Nano B01 4GB、JetPack 4.x、Ubuntu 18.04、Python 3.6、OpenCV 3.2。
 
-這一版改善三件事：
-
-1. 校正時只框「溫度、左下四位顯示、濕度」三個完整欄位，程式自動產生數字格，減少九次人工框選誤差。
-2. 校正後保存參考影像，執行時先用 ORB + Homography 重新追蹤面板，Camera 輕微位移、旋轉或角度改變時，不會立即失去全部 ROI。
-3. 左下四位顯示先讀成原始四位數，再利用冒號、多幀切換與 Jetson 日期時間輔助，分開輸出「面板時間」和「面板日期」。
-
-> ORB 可處理中等程度的移動和透視變化，但不是任意角度。大幅移動、嚴重遮擋或畫面特徵太少時，仍建議固定 Camera，或在 LCD 四角貼四個同色定位貼紙並啟用 marker 模式。
-
 ## 1. 更新後必須重新校正
-
-舊版 `config/layout.local.json` 是九個手動畫框，不能直接當成新版設定。
 
 ```bash
 cd ~/jetson-lcd-all-digits
@@ -111,52 +101,7 @@ xdg-open "$LATEST_SESSION/report/index.html"
 每一張畫面依序使用：
 
 ```text
-四角彩色 Marker（若啟用）
 → ORB 參考影像配準
 → 自動矩形輪廓
 → 校正時固定四角 fallback
 ```
-
-報告若經常顯示使用 `fallback`，代表 ORB 沒有穩定追蹤成功。此時：
-
-- 先固定 Camera 與溫度計。
-- 保留完整裝置外框與文字，讓 ORB 有更多固定特徵。
-- 不要只讓 Camera 拍到沒有紋理的 LCD 內部。
-- 大幅改變 Camera 位置後重新校正。
-
-## 6. 時間與日期的判斷方式
-
-單張先讀出四位數，例如 `0759` 或 `0715`：
-
-- 冒號亮起且數值符合時間：判為時間。
-- 冒號未亮、只符合日期：判為日期。
-- 同時可能是時間和日期：先標記 ambiguous，不強制猜測。
-- burst 中若已看到冒號時間，另一個不同四位數且符合日期，判為日期。
-- 仍然模糊時，才用 Jetson 當下日期與時間作為輔助。
-- 切換瞬間的殘缺畫面標記為 transition，不參與投票。
-
-預設要求一次 burst 同時取得時間和日期：
-
-```json
-"require_both_time_and_date": true
-```
-
-只需要其中一種時，可在 `config/layout.local.json` 改為 `false`。
-
-## 7. Windows 修改後推到 GitHub
-
-```powershell
-cd "C:\Users\user\Downloads\jetson-lcd-all-digits"
-git add .
-git commit -m "Update LCD reader v2"
-git push
-```
-
-Jetson 更新：
-
-```bash
-cd ~/jetson-lcd-all-digits
-git pull
-```
-
-`config/layout.local.json`、`config/reference_frame.jpg` 與校正圖片預設不會 push，因為它們屬於這台 Camera 的本機校正資料。
