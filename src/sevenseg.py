@@ -35,6 +35,14 @@ SEGMENT_PROBES = (
 # Compatibility for tools that import SEGMENT_RECTS.
 SEGMENT_RECTS = tuple(probes[0] for probes in SEGMENT_PROBES)
 
+# Extra broad probes used only to distinguish 1 from 7. The normal A probe
+# is narrow to avoid intersections, but a slightly clipped or washed-out top
+# segment can make a real 7 look like 1.
+TOP_CONFIRM_PROBES = (
+    (0.16, 0.025, 0.84, 0.205),
+    (0.22, 0.060, 0.78, 0.235),
+)
+
 
 def _robust_probe_score(darkness, rect):
     h, w = darkness.shape[:2]
@@ -95,6 +103,36 @@ def _background_level(gray):
     if values.size < 20:
         values = gray.reshape(-1)
     return float(np.percentile(values, 68))
+
+
+def _top_segment_confirmation(gray, background, raw_scores):
+    """Measure whether the top A segment is truly active.
+
+    A real 7 has A/B/C active, while 1 only has B/C. Inactive LCD ghost
+    segments remain visible, so combine absolute contrast with the ratio to
+    the active right-side segments. Broad probes recover clipped trapezoids.
+    """
+    broad_values = [
+        _raw_probe_score(gray, rect, background)
+        for rect in TOP_CONFIRM_PROBES
+    ]
+    broad_a = float(max(broad_values)) if broad_values else 0.0
+    raw_a = float(raw_scores[0]) if raw_scores else 0.0
+    raw_b = float(raw_scores[1]) if len(raw_scores) > 1 else 0.0
+    raw_c = float(raw_scores[2]) if len(raw_scores) > 2 else 0.0
+    right_ref = max(0.06, float(np.median([raw_b, raw_c])))
+    combined_a = 0.35 * raw_a + 0.65 * broad_a
+    ratio = float(combined_a / right_ref)
+    return {
+        "raw_a": raw_a,
+        "broad_a": broad_a,
+        "combined_a": combined_a,
+        "right_reference": right_ref,
+        "ratio": ratio,
+        "confirmed": bool(combined_a >= 0.35 and ratio >= 0.55),
+        "strongly_confirmed": bool(combined_a >= 0.40 and ratio >= 0.62),
+        "clearly_inactive": bool(combined_a <= 0.22 or ratio <= 0.33),
+    }
 
 
 def _gray_scores(gray):
@@ -168,7 +206,7 @@ def _close_enough(alternative, best, margin):
     return alternative is not None and float(alternative[0]) <= float(best[0]) + float(margin)
 
 
-def _pairwise_override(scores, candidates):
+def _pairwise_override(scores, raw_scores, top_evidence, candidates):
     """Resolve common LCD ghost-segment ambiguities conservatively.
 
     The rules only switch between a known confusing pair when the disputed
@@ -178,6 +216,25 @@ def _pairwise_override(scores, candidates):
     best = candidates[0]
     best_digit = best[1]
     a, b, c, d, e, f, g = [float(v) for v in scores]
+
+    # 1 versus 7: 7 additionally needs A. Use broad raw-gray evidence because
+    # the standard A probe may miss a clipped or partly washed-out top segment.
+    if best_digit == 1 and 7 in by_digit:
+        alt = by_digit[7]
+        if (top_evidence.get("confirmed")
+                and _close_enough(alt, best, 0.30)):
+            return alt, "1_to_7_top_segment_confirmed"
+    elif best_digit == 7 and 1 in by_digit:
+        alt = by_digit[1]
+        if (top_evidence.get("clearly_inactive")
+                and _close_enough(alt, best, 0.34)):
+            return alt, "7_to_1_top_segment_inactive"
+
+    if best_digit == 1 and 7 in by_digit:
+        alt = by_digit[7]
+        if (top_evidence.get("strongly_confirmed")
+                and _close_enough(alt, best, 0.62)):
+            return alt, "1_to_7_strong_top_override"
 
     # 3 versus 7: 3 additionally needs G and D.
     ref37 = max(0.05, float(np.median([a, b, c])))
@@ -251,6 +308,7 @@ def decode_digit(
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
     normalized, scores, probe_scores, raw_scores, raw_probe_scores, background = _gray_scores(gray)
+    top_evidence = _top_segment_confirmation(normalized, background, raw_scores)
 
     # Blank must be handled before the ordinary digit model. A blank LCD slot
     # may still show all seven pale inactive "ghost" segments. Per-crop
@@ -274,6 +332,7 @@ def decode_digit(
             "blank_confidence": blank_confidence,
             "blank_max_raw_contrast": max_raw,
             "background_level": background,
+            "top_segment_evidence": dict(top_evidence),
             "hamming": 0,
             "model_cost": 0.0,
             "raw_winner": "blank",
@@ -296,7 +355,7 @@ def decode_digit(
     candidates.sort(key=lambda item: item[0])
 
     raw_best = candidates[0]
-    best, override_reason = _pairwise_override(scores, candidates)
+    best, override_reason = _pairwise_override(scores, raw_scores, top_evidence, candidates)
     remaining = [item for item in candidates if item[1] != best[1]]
     second = remaining[0]
     best_cost, digit, pattern, active_mean, inactive_mean = best
@@ -328,6 +387,7 @@ def decode_digit(
         "blank_confidence": blank_confidence,
         "blank_max_raw_contrast": max_raw,
         "background_level": background,
+        "top_segment_evidence": dict(top_evidence),
         "hamming": sum(int(first != second_value) for first, second_value in zip(bits, pattern)),
         "model_cost": float(best_cost),
         "raw_winner": raw_best[1],

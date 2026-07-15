@@ -42,6 +42,20 @@ def render_blank(ghost_value=165):
     return render_digit(DIGIT_PATTERNS["blank"], ghost_value=ghost_value)
 
 
+def render_custom_segments(active_values, ghost_value=165, background=228):
+    """Render segments with per-segment darkness for 1/7 regression tests."""
+    image = np.full((200, 120, 3), background, dtype=np.uint8)
+    height, width = image.shape[:2]
+    for index, rect in enumerate(SEGMENT_RECTS):
+        x1, y1, x2, y2 = rect
+        xa, ya = int(x1 * width), int(y1 * height)
+        xb, yb = int(x2 * width), int(y2 * height)
+        value = int(active_values.get(index, ghost_value))
+        cv2.rectangle(image, (xa, ya), (xb, yb),
+                      (value, value, value), -1)
+    return cv2.GaussianBlur(image, (3, 3), 0)
+
+
 def main():
     print("Python:", sys.version)
     print("OpenCV:", cv2.__version__)
@@ -59,6 +73,23 @@ def main():
                 float(result.get("confidence", 0.0))))
             if result.get("digit") != digit:
                 failures.append((ghost, digit, result.get("digit")))
+
+    # Regression: a real 7 may have a weaker or partly clipped top segment.
+    # It must not collapse to 1. Conversely, a pale inactive top ghost on a
+    # true 1 must not be promoted to 7. Segment indexes are A=0, B=1, C=2.
+    weak_seven = render_custom_segments({0: 110, 1: 28, 2: 28})
+    result = decode_digit(weak_seven, allow_blank=False)
+    print("weak-top 7 -> {} override={}".format(
+        result.get("digit"), result.get("pairwise_override")))
+    if result.get("digit") != 7:
+        failures.append(("weak_top_7", result.get("digit")))
+
+    ghost_one = render_custom_segments({0: 145, 1: 28, 2: 28})
+    result = decode_digit(ghost_one, allow_blank=False)
+    print("ghost-top 1 -> {} override={}".format(
+        result.get("digit"), result.get("pairwise_override")))
+    if result.get("digit") != 1:
+        failures.append(("ghost_top_1", result.get("digit")))
 
     for ghost in (205, 185, 165, 145):
         image = render_blank(ghost_value=ghost)
