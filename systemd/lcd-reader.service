@@ -1,12 +1,12 @@
 [Unit]
-Description=Jetson LCD all-digits reader
+Description=Jetson LCD reader v2
 After=network.target
 
 [Service]
 Type=simple
 User=jetson
 WorkingDirectory=/home/jetson/jetson-lcd-all-digits
-ExecStart=/usr/bin/python3 /home/jetson/jetson-lcd-all-digits/run_monitor.py --interval 10 --burst 12 --burst-fps 5 --retries 2
+ExecStart=/usr/bin/python3 /home/jetson/jetson-lcd-all-digits/run_monitor.py --interval 60 --burst 24 --burst-fps 2 --retries 0
 Restart=on-failure
 RestartSec=5
 

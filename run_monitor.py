@@ -33,8 +33,8 @@ def parse_args():
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--camera-fps", type=float, default=10)
     parser.add_argument("--interval", type=float, default=60.0, help="每隔幾秒做一次完整辨識")
-    parser.add_argument("--burst", type=int, default=12, help="每次取幾張影像")
-    parser.add_argument("--burst-fps", type=float, default=5.0, help="burst 內每秒取幾張")
+    parser.add_argument("--burst", type=int, default=24, help="每次取幾張影像；預設約涵蓋時間/日期切換週期")
+    parser.add_argument("--burst-fps", type=float, default=2.0, help="burst 內每秒取幾張")
     parser.add_argument("--retries", type=int, default=2, help="未通過時立即重拍次數")
     parser.add_argument("--no-report", action="store_true", help="停止時不要自動產生報告")
     parser.add_argument("--no-save-main-image", action="store_true", help="每次監測不保存主要辨識圖片")
@@ -68,6 +68,12 @@ def make_record(aggregate, image_path=None):
         "glare_failed_frames": breakdown.get("glare_failed_frames", 0),
         "dark_failed_frames": breakdown.get("dark_failed_frames", 0),
         "digit_failed_frames": breakdown.get("digit_failed_frames", 0),
+        "transition_frames": aggregate.get("transition_frames", 0),
+        "lower_mode_counts": _json_text(aggregate.get("lower_mode_counts", {})),
+        "registration_frames": breakdown.get("registration_frames", 0),
+        "auto_frames": breakdown.get("auto_frames", 0),
+        "fallback_frames": breakdown.get("fallback_frames", 0),
+        "marker_frames": breakdown.get("marker_frames", 0),
         "field_failures": _json_text(breakdown.get("field_failures", {})),
         "low_agreement_fields": _json_text(breakdown.get("low_agreement_fields", [])),
         "image_path": image_path,
@@ -134,6 +140,7 @@ def main():
                     results,
                     min_agreement_ratio=float(temporal.get("min_agreement_ratio", 0.60)),
                     min_valid_frames=int(temporal.get("min_valid_frames", 3)),
+                    config=config,
                 )
                 best = aggregate.pop("best", None)
                 if aggregate.get("accepted"):
@@ -160,12 +167,18 @@ def main():
             ]
             for field in config.get("fields", []):
                 csv_order.extend([field["name"], field["name"] + "_agreement"])
+            csv_order.extend([
+                "panel_time", "panel_time_agreement",
+                "panel_date", "panel_date_agreement",
+            ])
             csv_order.extend([item["name"] for item in config.get("indicators", [])])
             csv_order.extend([
                 "valid_frames", "readable_frames", "quality_pass_frames", "total_frames",
                 "panel_not_found_frames", "blur_failed_frames", "glare_failed_frames",
-                "dark_failed_frames", "digit_failed_frames", "field_failures",
-                "low_agreement_fields", "image_path",
+                "dark_failed_frames", "digit_failed_frames",
+                "transition_frames", "lower_mode_counts",
+                "registration_frames", "auto_frames", "fallback_frames", "marker_frames",
+                "field_failures", "low_agreement_fields", "image_path",
             ])
             append_csv(csv_path, record, csv_order)
 

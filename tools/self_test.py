@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from src.sevenseg import DIGIT_PATTERNS, SEGMENT_RECTS, decode_digit
+from src.reader import classify_lower_display
 
 
 def render_digit(pattern):
@@ -42,6 +43,17 @@ def main():
             digit, result.get("digit"), float(result.get("confidence", 0.0))))
         if result.get("digit") != digit:
             failures.append((digit, result.get("digit")))
+
+    lower_tests = [
+        ("0759", True, "time"),
+        ("0715", False, "ambiguous"),
+        ("2460", False, "transition"),
+    ]
+    for raw, colon_on, expected_mode in lower_tests:
+        result = classify_lower_display(raw, colon_on, date_order="MD")
+        print("lower {} colon={} -> {}".format(raw, colon_on, result.get("mode")))
+        if result.get("mode") != expected_mode:
+            failures.append((raw, result.get("mode")))
 
     if failures:
         print("SELF TEST FAILED:", failures)

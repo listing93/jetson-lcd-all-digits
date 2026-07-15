@@ -4,84 +4,256 @@
     "height": 650,
     "target_aspect": 1.38,
     "min_area_ratio": 0.05,
-    "max_area_ratio": 0.92
+    "max_area_ratio": 0.92,
+    "reference_image": "config/reference_frame.jpg",
+    "registration_enabled": true,
+    "registration_nfeatures": 1200,
+    "registration_ratio_test": 0.75,
+    "registration_min_matches": 16,
+    "registration_min_inliers": 8,
+    "registration_min_inlier_ratio": 0.3,
+    "registration_margin_ratio": 0.2,
+    "markers": {
+      "enabled": false,
+      "hsv_lower": [
+        90,
+        70,
+        40
+      ],
+      "hsv_upper": [
+        140,
+        255,
+        255
+      ],
+      "min_area_ratio": 0.0002,
+      "max_area_ratio": 0.03
+    }
   },
   "quality": {
-    "min_blur": 70.0,
-    "max_glare_ratio": 0.08,
-    "max_dark_ratio": 0.20
+    "min_blur": 20.0,
+    "max_glare_ratio": 0.35,
+    "max_dark_ratio": 0.35
   },
   "recognition": {
-    "segment_activation_threshold": 0.20,
-    "min_digit_confidence": 0.45
+    "segment_activation_threshold": 0.2,
+    "min_digit_confidence": 0.42,
+    "roi_search_enabled": true,
+    "roi_search_trigger_confidence": 0.68,
+    "roi_search_shift_x_ratio": 0.035,
+    "roi_search_shift_y_ratio": 0.025,
+    "roi_search_expand_ratio": 0.035
   },
   "temporal": {
     "min_valid_frames": 3,
-    "min_agreement_ratio": 0.70
+    "min_agreement_ratio": 0.6,
+    "system_time_tolerance_minutes": 20,
+    "require_both_time_and_date": true
   },
   "fields": [
     {
       "name": "temperature_c",
+      "display_name": "溫度",
       "kind": "number",
       "decimal_places": 1,
       "valid_min": -20,
       "valid_max": 80,
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "slot_ratios": [
+        [
+          0.0,
+          0.02,
+          0.285,
+          0.98
+        ],
+        [
+          0.3,
+          0.02,
+          0.585,
+          0.98
+        ],
+        [
+          0.69,
+          0.02,
+          0.985,
+          0.98
+        ]
+      ],
       "slots": [
         {
           "name": "temp_tens",
-          "rect": [0, 0, 0, 0],
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ],
           "allow_blank": true
         },
         {
           "name": "temp_ones",
-          "rect": [0, 0, 0, 0]
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         },
         {
           "name": "temp_tenths",
-          "rect": [0, 0, 0, 0]
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         }
       ]
     },
     {
-      "name": "clock",
-      "kind": "time",
+      "name": "lower_display",
+      "display_name": "左下四位顯示",
+      "kind": "digits4",
+      "date_order": "MD",
+      "blank_as_zero_indices": [
+        0
+      ],
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "slot_ratios": [
+        [
+          0.0,
+          0.02,
+          0.205,
+          0.98
+        ],
+        [
+          0.215,
+          0.02,
+          0.415,
+          0.98
+        ],
+        [
+          0.585,
+          0.02,
+          0.785,
+          0.98
+        ],
+        [
+          0.795,
+          0.02,
+          0.995,
+          0.98
+        ]
+      ],
       "slots": [
         {
-          "name": "hour_tens",
-          "rect": [0, 0, 0, 0],
+          "name": "lower_1",
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ],
           "allow_blank": true
         },
         {
-          "name": "hour_ones",
-          "rect": [0, 0, 0, 0]
+          "name": "lower_2",
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         },
         {
-          "name": "minute_tens",
-          "rect": [0, 0, 0, 0]
+          "name": "lower_3",
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         },
         {
-          "name": "minute_ones",
-          "rect": [0, 0, 0, 0]
+          "name": "lower_4",
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         }
       ]
     },
     {
       "name": "humidity_pct",
+      "display_name": "濕度",
       "kind": "integer",
       "valid_min": 0,
       "valid_max": 100,
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "slot_ratios": [
+        [
+          0.0,
+          0.02,
+          0.475,
+          0.98
+        ],
+        [
+          0.515,
+          0.02,
+          0.995,
+          0.98
+        ]
+      ],
       "slots": [
         {
           "name": "humidity_tens",
-          "rect": [0, 0, 0, 0],
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ],
           "allow_blank": true
         },
         {
           "name": "humidity_ones",
-          "rect": [0, 0, 0, 0]
+          "rect": [
+            0,
+            0,
+            0,
+            0
+          ]
         }
       ]
     }
   ],
-  "indicators": []
+  "indicators": [
+    {
+      "name": "lower_colon",
+      "display_name": "時間冒號",
+      "rect": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "on_threshold": 0.08
+    }
+  ]
 }

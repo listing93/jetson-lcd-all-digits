@@ -8,3 +8,9 @@ output/rejects/*
 !output/evidence/.gitkeep
 !output/rejects/.gitkeep
 config/layout.local.json
+config/reference_frame.jpg
+config/layout.local.json.bak
+calibration_frame.jpg
+calibration_panel.jpg
+calibration_layout_preview.jpg
+output/sessions/

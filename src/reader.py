@@ -2,6 +2,7 @@
 from __future__ import print_function
 
 import json
+
 import cv2
 import numpy as np
 
@@ -24,30 +25,137 @@ def crop_rect(image, rect):
 
 
 def _valid_rect(rect):
-    return rect is not None and len(rect) == 4 and int(rect[2]) > 0 and int(rect[3]) > 0
+    return (
+        rect is not None
+        and len(rect) == 4
+        and int(rect[2]) > 0
+        and int(rect[3]) > 0
+    )
+
+
+def _clamp_rect(rect, image_shape):
+    x, y, w, h = [int(round(v)) for v in rect]
+    height, width = image_shape[:2]
+    x = max(0, min(x, width - 1))
+    y = max(0, min(y, height - 1))
+    w = max(1, min(w, width - x))
+    h = max(1, min(h, height - y))
+    return [x, y, w, h]
+
+
+def _candidate_rects(rect, image_shape, recognition):
+    base = _clamp_rect(rect, image_shape)
+    candidates = [base]
+    if not bool(recognition.get("roi_search_enabled", True)):
+        return candidates
+
+    x, y, w, h = base
+    shift_x = max(1, int(round(w * float(
+        recognition.get("roi_search_shift_x_ratio", 0.035)
+    ))))
+    shift_y = max(1, int(round(h * float(
+        recognition.get("roi_search_shift_y_ratio", 0.025)
+    ))))
+    expand = max(1, int(round(min(w, h) * float(
+        recognition.get("roi_search_expand_ratio", 0.035)
+    ))))
+
+    variants = [
+        [x - shift_x, y, w, h],
+        [x + shift_x, y, w, h],
+        [x, y - shift_y, w, h],
+        [x, y + shift_y, w, h],
+        [x - expand, y - expand, w + 2 * expand, h + 2 * expand],
+        [x + expand, y + expand, max(1, w - 2 * expand), max(1, h - 2 * expand)],
+    ]
+    seen = set(tuple(base))
+    for variant in variants:
+        clamped = _clamp_rect(variant, image_shape)
+        key = tuple(clamped)
+        if key not in seen:
+            candidates.append(clamped)
+            seen.add(key)
+    return candidates
+
+
+def _decode_slot(panel, rect, recognition):
+    threshold = float(recognition.get("segment_activation_threshold", 0.20))
+    trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
+
+    base_rect = _clamp_rect(rect, panel.shape)
+    base = decode_digit(
+        crop_rect(panel, base_rect),
+        activation_threshold=threshold,
+    )
+    base["selected_rect"] = base_rect
+    if float(base.get("confidence", 0.0)) >= trigger:
+        return base
+
+    best = base
+    for candidate_rect in _candidate_rects(rect, panel.shape, recognition)[1:]:
+        result = decode_digit(
+            crop_rect(panel, candidate_rect),
+            activation_threshold=threshold,
+        )
+        result["selected_rect"] = candidate_rect
+        current_score = (
+            float(result.get("confidence", 0.0)),
+            -int(result.get("hamming", 99) or 99),
+        )
+        best_score = (
+            float(best.get("confidence", 0.0)),
+            -int(best.get("hamming", 99) or 99),
+        )
+        if current_score > best_score:
+            best = result
+    return best
+
+
+def _normalize_raw_digits(digits, blank_as_zero_indices):
+    output = []
+    zero_indices = set(int(value) for value in blank_as_zero_indices)
+    for index, value in enumerate(digits):
+        if value == "blank":
+            output.append("0" if index in zero_indices else "")
+        else:
+            output.append(str(value))
+    return "".join(output)
 
 
 def read_field(panel, field, recognition):
     digits = []
     confidences = []
     debug = []
-    threshold = float(recognition.get("segment_activation_threshold", 0.20))
-    min_conf = float(recognition.get("min_digit_confidence", 0.45))
+    min_conf = float(recognition.get("min_digit_confidence", 0.42))
 
     for slot in field.get("slots", []):
         rect = slot.get("rect")
         if not _valid_rect(rect):
-            return {"valid": False, "value": None, "confidence": 0.0, "error": "尚未校正 {}".format(slot.get("name", "slot"))}
-        crop = crop_rect(panel, rect)
-        result = decode_digit(crop, activation_threshold=threshold)
+            return {
+                "valid": False,
+                "value": None,
+                "confidence": 0.0,
+                "error": "尚未校正 {}".format(slot.get("name", "slot")),
+            }
+
+        result = _decode_slot(panel, rect, recognition)
         digit_value = result.get("digit")
         if digit_value == "blank" and not bool(slot.get("allow_blank", False)):
-            return {"valid": False, "value": None, "confidence": float(result.get("confidence", 0.0)), "error": "{} 不允許空白".format(slot.get("name", "slot"))}
+            return {
+                "valid": False,
+                "value": None,
+                "confidence": float(result.get("confidence", 0.0)),
+                "error": "{} 不允許空白".format(slot.get("name", "slot")),
+                "digits": digits + [digit_value],
+                "debug": debug,
+            }
+
         digits.append(digit_value)
         confidences.append(float(result.get("confidence", 0.0)))
         debug.append({
             "slot": slot.get("name"),
             "rect": rect,
+            "selected_rect": result.get("selected_rect", rect),
             "digit": result.get("digit"),
             "confidence": result.get("confidence", 0.0),
             "scores": result.get("scores", []),
@@ -56,59 +164,165 @@ def read_field(panel, field, recognition):
         })
 
     if any(value is None for value in digits):
-        return {"valid": False, "value": None, "confidence": 0.0, "digits": digits, "debug": debug, "error": "有字元無法辨識"}
+        return {
+            "valid": False,
+            "value": None,
+            "confidence": 0.0,
+            "digits": digits,
+            "debug": debug,
+            "error": "有字元無法辨識",
+        }
 
     confidence = float(min(confidences)) if confidences else 0.0
     if confidence < min_conf:
-        return {"valid": False, "value": None, "confidence": confidence, "digits": digits, "debug": debug, "error": "字元信心不足"}
+        return {
+            "valid": False,
+            "value": None,
+            "confidence": confidence,
+            "digits": digits,
+            "debug": debug,
+            "error": "字元信心不足",
+        }
 
     kind = field.get("kind", "integer")
-    raw_text = "".join("" if value == "blank" else str(value) for value in digits)
-    text = raw_text
-    if kind == "time" and len(digits) == 4:
-        # 時鐘第一格常在 0–9 點時留白，視為前導 0。
-        text = "".join("0" if (index == 0 and value == "blank") else ("" if value == "blank" else str(value)) for index, value in enumerate(digits))
-    elif kind in ("number", "integer"):
-        text = raw_text.lstrip()
-    value = None
+    raw_text = _normalize_raw_digits(
+        digits,
+        field.get("blank_as_zero_indices", []),
+    )
+
+    if kind in ("number", "integer"):
+        raw_text = raw_text.lstrip()
+
     try:
-        if not text:
+        if not raw_text:
             raise ValueError("blank field")
-        if kind == "time":
-            if len(text) != 4:
-                raise ValueError("time needs 4 digits")
-            hour, minute = int(text[:2]), int(text[2:])
-            if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                raise ValueError("invalid time")
-            value = "{:02d}:{:02d}".format(hour, minute)
+
+        if kind == "digits4":
+            if len(raw_text) != 4 or not raw_text.isdigit():
+                raise ValueError("digits4 needs four digits")
+            value = raw_text
         elif kind == "number":
             decimal_places = int(field.get("decimal_places", 0))
-            number = int(text)
-            value = float(number) / (10 ** decimal_places)
+            value = float(int(raw_text)) / float(10 ** decimal_places)
         else:
-            value = int(text)
+            value = int(raw_text)
     except (TypeError, ValueError):
-        return {"valid": False, "value": None, "confidence": confidence, "digits": digits, "debug": debug, "error": "欄位格式或範圍錯誤"}
+        return {
+            "valid": False,
+            "value": None,
+            "confidence": confidence,
+            "digits": digits,
+            "debug": debug,
+            "error": "欄位格式或範圍錯誤",
+        }
 
     if isinstance(value, (int, float)):
         if "valid_min" in field and value < float(field["valid_min"]):
-            return {"valid": False, "value": value, "confidence": confidence, "digits": digits, "debug": debug, "error": "低於合理範圍"}
+            return {
+                "valid": False,
+                "value": value,
+                "confidence": confidence,
+                "digits": digits,
+                "debug": debug,
+                "error": "低於合理範圍",
+            }
         if "valid_max" in field and value > float(field["valid_max"]):
-            return {"valid": False, "value": value, "confidence": confidence, "digits": digits, "debug": debug, "error": "高於合理範圍"}
+            return {
+                "valid": False,
+                "value": value,
+                "confidence": confidence,
+                "digits": digits,
+                "debug": debug,
+                "error": "高於合理範圍",
+            }
 
-    return {"valid": True, "value": value, "confidence": confidence, "digits": digits, "debug": debug}
+    return {
+        "valid": True,
+        "value": value,
+        "raw": raw_text,
+        "confidence": confidence,
+        "digits": digits,
+        "debug": debug,
+    }
 
 
 def read_indicator(panel, indicator):
     rect = indicator.get("rect")
     if not _valid_rect(rect):
-        return {"valid": False, "on": None, "occupancy": 0.0, "error": "尚未校正"}
+        return {
+            "valid": False,
+            "on": None,
+            "occupancy": 0.0,
+            "error": "尚未校正",
+        }
     crop = crop_rect(panel, rect)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    _, binary = cv2.threshold(
+        gray,
+        0,
+        255,
+        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+    )
     occupancy = float(np.mean(binary > 0))
-    threshold = float(indicator.get("on_threshold", 0.18))
-    return {"valid": True, "on": bool(occupancy >= threshold), "occupancy": occupancy}
+    threshold = float(indicator.get("on_threshold", 0.08))
+    return {
+        "valid": True,
+        "on": bool(occupancy >= threshold),
+        "occupancy": occupancy,
+    }
+
+
+def classify_lower_display(raw, colon_on, date_order="MD"):
+    result = {
+        "raw": raw,
+        "mode": "transition",
+        "time": None,
+        "date": None,
+        "valid_time": False,
+        "valid_date": False,
+        "colon_on": colon_on,
+    }
+    if raw is None or len(str(raw)) != 4 or not str(raw).isdigit():
+        return result
+
+    raw = str(raw)
+    first = int(raw[:2])
+    second = int(raw[2:])
+    valid_time = 0 <= first <= 23 and 0 <= second <= 59
+
+    order = str(date_order or "MD").upper()
+    if order == "DM":
+        day, month = first, second
+    else:
+        month, day = first, second
+    valid_date = 1 <= month <= 12 and 1 <= day <= 31
+
+    result["valid_time"] = valid_time
+    result["valid_date"] = valid_date
+    if valid_time:
+        result["time"] = "{:02d}:{:02d}".format(first, second)
+    if valid_date:
+        result["date"] = "{:02d}/{:02d}".format(month, day)
+
+    if bool(colon_on) and valid_time:
+        result["mode"] = "time"
+    elif not bool(colon_on) and valid_date and not valid_time:
+        result["mode"] = "date"
+    elif not bool(colon_on) and valid_time and not valid_date:
+        result["mode"] = "time_no_colon"
+    elif not bool(colon_on) and valid_time and valid_date:
+        result["mode"] = "ambiguous"
+    else:
+        result["mode"] = "transition"
+    return result
+
+
+def _field_by_name(config, name):
+    for field in config.get("fields", []):
+        if field.get("name") == name:
+            return field
+    return {}
 
 
 def read_panel(panel, config):
@@ -121,14 +335,26 @@ def read_panel(panel, config):
     for indicator in config.get("indicators", []):
         indicators[indicator["name"]] = read_indicator(panel, indicator)
 
+    lower_field = fields.get("lower_display", {})
+    colon = indicators.get("lower_colon", {})
+    lower_config = _field_by_name(config, "lower_display")
+    lower_display = classify_lower_display(
+        lower_field.get("value") if lower_field.get("valid") else None,
+        colon.get("on") if colon.get("valid") else None,
+        date_order=lower_config.get("date_order", "MD"),
+    )
+
     valid = all(item.get("valid", False) for item in fields.values())
-    confidences = [item.get("confidence", 0.0) for item in fields.values()]
+    confidences = [
+        item.get("confidence", 0.0) for item in fields.values()
+    ]
     confidence = float(min(confidences)) if confidences else 0.0
     return {
         "valid": valid,
         "confidence": confidence,
         "fields": fields,
         "indicators": indicators,
+        "lower_display": lower_display,
     }
 
 
@@ -144,11 +370,31 @@ def annotate_panel(panel, config, reading):
                 continue
             x, y, w, h = [int(v) for v in rect]
             cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
-        slots = field.get("slots", [])
-        if slots and _valid_rect(slots[0].get("rect")):
+
+        rect = field.get("rect")
+        if _valid_rect(rect):
+            x, y, _, _ = [int(v) for v in rect]
+        else:
+            slots = field.get("slots", [])
+            if not slots or not _valid_rect(slots[0].get("rect")):
+                continue
             x, y, _, _ = [int(v) for v in slots[0]["rect"]]
-            label = "{}={}".format(name, result.get("value"))
-            cv2.putText(output, label, (x, max(20, y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+
+        value = result.get("value")
+        if name == "lower_display":
+            mode = reading.get("lower_display", {}).get("mode", "unknown")
+            label = "lower={} ({})".format(value, mode)
+        else:
+            label = "{}={}".format(name, value)
+        cv2.putText(
+            output,
+            label,
+            (x, max(20, y - 8)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.58,
+            color,
+            2,
+        )
 
     for indicator in config.get("indicators", []):
         result = reading.get("indicators", {}).get(indicator["name"], {})
@@ -158,5 +404,13 @@ def annotate_panel(panel, config, reading):
         x, y, w, h = [int(v) for v in rect]
         color = (255, 180, 0) if result.get("on") else (120, 120, 120)
         cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
-        cv2.putText(output, indicator["name"], (x, max(20, y - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+        cv2.putText(
+            output,
+            "{}={}".format(indicator["name"], result.get("on")),
+            (x, max(20, y - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            color,
+            1,
+        )
     return output

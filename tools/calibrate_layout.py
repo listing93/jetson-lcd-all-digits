@@ -2,18 +2,18 @@
 # -*- coding: utf-8 -*-
 from __future__ import print_function
 
+import argparse
+import json
 import os
+import shutil
 import sys
+
+import cv2
+import numpy as np
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
-
-import argparse
-import json
-import os
-import cv2
-import numpy as np
 
 from src.camera import USBCamera
 from src.panel import find_panel_quad, warp_panel
@@ -27,108 +27,119 @@ def manual_points(frame):
         if event == cv2.EVENT_LBUTTONDOWN and len(points) < 4:
             points.append((x, y))
 
-    cv2.namedWindow("manual corners")
-    cv2.setMouseCallback("manual corners", callback)
-    while len(points) < 4:
-        canvas = frame.copy()
-        for index, point in enumerate(points):
-            cv2.circle(canvas, point, 7, (0, 0, 255), -1)
-            cv2.putText(canvas, str(index + 1), point,
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-        cv2.putText(canvas, "Click 4 panel corners; ESC cancels",
-                    (20, 35), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.8, (0, 255, 255), 2)
-        cv2.imshow("manual corners", canvas)
-        key = cv2.waitKey(20) & 0xFF
-        if key == 27:
-            cv2.destroyWindow("manual corners")
-            return None
-    cv2.destroyWindow("manual corners")
+    window_name = "manual corners"
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback(window_name, callback)
+    try:
+        while len(points) < 4:
+            canvas = frame.copy()
+            for index, point in enumerate(points):
+                cv2.circle(canvas, point, 7, (0, 0, 255), -1)
+                cv2.putText(
+                    canvas,
+                    str(index + 1),
+                    point,
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (0, 0, 255),
+                    2,
+                )
+            cv2.putText(
+                canvas,
+                "Click 4 LCD corners; ESC cancels",
+                (20, 35),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (0, 255, 255),
+                2,
+            )
+            cv2.imshow(window_name, canvas)
+            key = cv2.waitKey(20) & 0xFF
+            if key in (27, ord("c"), ord("C")):
+                return None
+    finally:
+        cv2.destroyWindow(window_name)
     return np.asarray(points, dtype=np.float32)
 
 
 def select_rect(image, title):
-    """OpenCV 3.2-compatible ROI selector with mouse-only confirmation.
-
-    Left-drag one digit. Releasing the left mouse button confirms
-    automatically. No Enter, Space, or r key is required.
-    ESC/c cancels the whole calibration.
-    """
-    print("請框選：{}".format(title))
-    print("左鍵按住拖曳；放開左鍵後自動確認；c/ESC 取消")
+    """OpenCV 3.2 mouse-only two-click rectangle selector."""
+    print("請選擇：{}".format(title))
+    print("左鍵點左上角，再點右下角；第二次點擊後自動確認；右鍵重選")
 
     state = {
-        "drawing": False,
-        "start": None,
-        "end": None,
+        "first": None,
+        "second": None,
         "done": False,
+        "mouse": None,
     }
 
     def callback(event, x, y, flags, param):
+        state["mouse"] = (x, y)
         if event == cv2.EVENT_LBUTTONDOWN:
-            state["drawing"] = True
-            state["start"] = (x, y)
-            state["end"] = (x, y)
+            if state["first"] is None:
+                state["first"] = (x, y)
+                state["second"] = None
+                state["done"] = False
+                print("第一個角：({}, {})".format(x, y))
+            else:
+                state["second"] = (x, y)
+                state["done"] = True
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            state["first"] = None
+            state["second"] = None
             state["done"] = False
-
-        elif event == cv2.EVENT_MOUSEMOVE and state["drawing"]:
-            state["end"] = (x, y)
-
-        elif event == cv2.EVENT_LBUTTONUP and state["drawing"]:
-            state["drawing"] = False
-            state["end"] = (x, y)
-            state["done"] = True
+            print("已重設。")
 
     def get_rect():
-        if state["start"] is None or state["end"] is None:
+        if state["first"] is None or state["second"] is None:
             return None
-
-        x1, y1 = state["start"]
-        x2, y2 = state["end"]
+        x1, y1 = state["first"]
+        x2, y2 = state["second"]
         left, right = sorted((int(x1), int(x2)))
         top, bottom = sorted((int(y1), int(y2)))
         width = right - left
         height = bottom - top
-
-        if width < 5 or height < 5:
+        if width < 8 or height < 8:
             return None
-
         return [left, top, width, height]
 
-    window_name = "select digit ROI"
+    window_name = "select field ROI"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
     cv2.setMouseCallback(window_name, callback)
-
     try:
         while True:
             canvas = image.copy()
             cv2.putText(
                 canvas,
-                "Left drag one digit; release mouse to confirm | ESC: cancel",
+                "Click first corner, then opposite corner | Right click: reset",
                 (15, 28),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
+                0.50,
                 (0, 0, 255),
                 2,
             )
-
-            if state["start"] is not None and state["end"] is not None:
-                x1, y1 = state["start"]
-                x2, y2 = state["end"]
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 255, 0), 2)
-
+            if state["first"] is not None:
+                cv2.circle(canvas, state["first"], 5, (0, 255, 255), -1)
+                preview_end = state["second"] or state["mouse"]
+                if preview_end is not None:
+                    cv2.rectangle(
+                        canvas,
+                        state["first"],
+                        preview_end,
+                        (0, 255, 0),
+                        2,
+                    )
             cv2.imshow(window_name, canvas)
 
             if state["done"]:
                 rect = get_rect()
                 if rect is not None:
-                    print("已確認 ROI：x={}, y={}, w={}, h={}".format(*rect))
+                    print("已確認：x={}, y={}, w={}, h={}".format(*rect))
                     return rect
-
-                print("框選範圍太小，請重新按住左鍵拖曳。")
-                state["drawing"] = False
-                state["start"] = None
-                state["end"] = None
+                print("範圍太小，請重新選兩個角。")
+                state["first"] = None
+                state["second"] = None
                 state["done"] = False
 
             key = cv2.waitKey(20) & 0xFF
@@ -136,6 +147,7 @@ def select_rect(image, title):
                 return None
     finally:
         cv2.destroyWindow(window_name)
+
 
 def choose_best_frame(frames):
     if not frames:
@@ -145,8 +157,90 @@ def choose_best_frame(frames):
     return scored[0][1]
 
 
+def slots_from_ratios(field_rect, ratios):
+    x, y, w, h = [float(value) for value in field_rect]
+    slots = []
+    for ratio in ratios:
+        x1, y1, x2, y2 = [float(value) for value in ratio]
+        left = int(round(x + x1 * w))
+        top = int(round(y + y1 * h))
+        right = int(round(x + x2 * w))
+        bottom = int(round(y + y2 * h))
+        slots.append([
+            left,
+            top,
+            max(1, right - left),
+            max(1, bottom - top),
+        ])
+    return slots
+
+
+def apply_field_slots(field):
+    rect = field.get("rect")
+    ratios = field.get("slot_ratios", [])
+    slots = field.get("slots", [])
+    if not rect or len(rect) != 4:
+        raise RuntimeError("{} 沒有欄位範圍".format(field.get("name")))
+    generated = slots_from_ratios(rect, ratios)
+    if len(generated) != len(slots):
+        raise RuntimeError(
+            "{} 的 slot_ratios 與 slots 數量不一致".format(field.get("name"))
+        )
+    for slot, generated_rect in zip(slots, generated):
+        slot["rect"] = generated_rect
+
+
+def draw_preview(panel, config):
+    output = panel.copy()
+    colors = {
+        "temperature_c": (0, 200, 0),
+        "lower_display": (255, 140, 0),
+        "humidity_pct": (200, 0, 200),
+    }
+    for field in config.get("fields", []):
+        color = colors.get(field.get("name"), (0, 200, 0))
+        rect = field.get("rect")
+        if rect and len(rect) == 4:
+            x, y, w, h = [int(value) for value in rect]
+            cv2.rectangle(output, (x, y), (x + w, y + h), color, 3)
+            cv2.putText(
+                output,
+                field.get("name", "field"),
+                (x, max(20, y - 8)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65,
+                color,
+                2,
+            )
+        for slot in field.get("slots", []):
+            slot_rect = slot.get("rect")
+            if not slot_rect or len(slot_rect) != 4:
+                continue
+            x, y, w, h = [int(value) for value in slot_rect]
+            cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
+
+    for indicator in config.get("indicators", []):
+        rect = indicator.get("rect")
+        if not rect or len(rect) != 4:
+            continue
+        x, y, w, h = [int(value) for value in rect]
+        cv2.rectangle(output, (x, y), (x + w, y + h), (0, 255, 255), 2)
+        cv2.putText(
+            output,
+            indicator.get("name", "indicator"),
+            (x, max(20, y - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (0, 255, 255),
+            1,
+        )
+    return output
+
+
 def main():
-    parser = argparse.ArgumentParser(description="建立本機九個數字格 ROI 設定")
+    parser = argparse.ArgumentParser(
+        description="校正 LCD 面板、三個完整欄位與時間冒號"
+    )
     parser.add_argument("--template", default="config/layout.example.json")
     parser.add_argument("--output", default="config/layout.local.json")
     parser.add_argument("--device", type=int, default=0)
@@ -181,43 +275,76 @@ def main():
         print("自動面板分數：", score)
 
     if quad is None:
-        print("自動偵測失敗，改為手動點四角。")
+        print("自動偵測失敗，請點 LCD 面板四角。")
         quad = manual_points(frame)
     if quad is None:
         raise RuntimeError("未取得面板四角")
 
-    # Save the calibrated panel corners as a normalized fallback.
-    # This allows run_once.py to work when automatic panel detection fails,
-    # as long as the camera and thermometer stay in approximately the same place.
     frame_height, frame_width = frame.shape[:2]
-    panel_cfg["fallback_quad_norm"] = [
-        [float(point[0]) / float(frame_width), float(point[1]) / float(frame_height)]
+    normalized_quad = [
+        [
+            float(point[0]) / float(frame_width),
+            float(point[1]) / float(frame_height),
+        ]
         for point in np.asarray(quad, dtype=np.float32).reshape(4, 2)
     ]
+    panel_cfg["fallback_quad_norm"] = normalized_quad
+    panel_cfg["reference_quad_norm"] = normalized_quad
 
-    panel, _ = warp_panel(frame, quad, panel_cfg["width"], panel_cfg["height"])
+    reference_path = panel_cfg.get("reference_image", "config/reference_frame.jpg")
+    reference_folder = os.path.dirname(reference_path)
+    if reference_folder and not os.path.isdir(reference_folder):
+        os.makedirs(reference_folder)
+    cv2.imwrite(reference_path, frame)
+
+    panel, _ = warp_panel(
+        frame,
+        quad,
+        panel_cfg["width"],
+        panel_cfg["height"],
+    )
     cv2.imwrite("calibration_panel.jpg", panel)
-    print("已儲存 calibration_frame.jpg 與 calibration_panel.jpg")
+    print("已儲存 calibration_frame.jpg、calibration_panel.jpg、{}".format(
+        reference_path
+    ))
 
+    field_instructions = {
+        "temperature_c": "完整溫度三位數區域，不包含 °C",
+        "lower_display": "左下四位數完整區域，包含中間冒號間距",
+        "humidity_pct": "完整濕度兩位數區域，不包含 %",
+    }
     for field in config.get("fields", []):
-        for slot in field.get("slots", []):
-            rect = select_rect(panel, "{} / {}".format(field["name"], slot["name"]))
-            if rect is None:
-                raise RuntimeError("已取消校正：{}".format(slot["name"]))
-            slot["rect"] = rect
+        title = field_instructions.get(
+            field.get("name"),
+            field.get("display_name", field.get("name")),
+        )
+        rect = select_rect(panel, title)
+        if rect is None:
+            raise RuntimeError("已取消校正：{}".format(field.get("name")))
+        field["rect"] = rect
+        apply_field_slots(field)
 
     for indicator in config.get("indicators", []):
-        rect = select_rect(panel, "indicator / {}".format(indicator["name"]))
+        title = "時間冒號的兩個點（只框冒號，不要框數字）"
+        rect = select_rect(panel, title)
         if rect is None:
-            raise RuntimeError("已取消校正：{}".format(indicator["name"]))
+            raise RuntimeError("已取消校正：{}".format(indicator.get("name")))
         indicator["rect"] = rect
+
+    preview = draw_preview(panel, config)
+    cv2.imwrite("calibration_layout_preview.jpg", preview)
 
     output_folder = os.path.dirname(args.output)
     if output_folder and not os.path.isdir(output_folder):
         os.makedirs(output_folder)
+    if os.path.exists(args.output):
+        shutil.copy2(args.output, args.output + ".bak")
     with open(args.output, "w") as handle:
         json.dump(config, handle, ensure_ascii=False, indent=2)
-    print("校正完成：", args.output)
+
+    print("校正完成：{}".format(args.output))
+    print("請先查看 calibration_layout_preview.jpg，確認自動產生的數字格有對準。")
+    print("Camera 或溫度計輕微移動時，程式會先嘗試 ORB 透視追蹤；失敗才使用固定四角。")
 
 
 if __name__ == "__main__":

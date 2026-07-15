@@ -42,13 +42,20 @@ def main():
             fields[name] = item.get("value")
             agreement[name] = item.get("confidence")
 
+    lower = result.get("reading", {}).get("lower_display", {})
     output = {
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
         "accepted": bool(result.get("valid")),
         "reason": result.get("error"),
         "fields": fields,
+        "lower_mode": lower.get("mode"),
+        "panel_time": lower.get("time") if lower.get("mode") in ("time", "time_no_colon") else None,
+        "panel_date": lower.get("date") if lower.get("mode") == "date" else None,
+        "colon_on": lower.get("colon_on"),
         "digit_confidence": agreement,
         "quality": result.get("quality"),
+        "locator_mode": result.get("locator_mode"),
+        "locator_details": result.get("locator_details"),
     }
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
