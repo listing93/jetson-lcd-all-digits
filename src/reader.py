@@ -82,16 +82,22 @@ def _candidate_rects(rect, image_shape, recognition):
     return candidates
 
 
-def _decode_slot(panel, rect, recognition):
+def _decode_slot(panel, rect, recognition, allow_blank=False):
     threshold = float(recognition.get("segment_activation_threshold", 0.15))
     polarity = recognition.get("digit_polarity", "dark_on_light")
     trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
+    blank_enabled = bool(recognition.get("blank_detection_enabled", True))
+    blank_max_raw = float(recognition.get("blank_max_raw_contrast", 0.38))
+    blank_min_conf = float(recognition.get("blank_min_confidence", 0.50))
 
     base_rect = _clamp_rect(rect, panel.shape)
     base = decode_digit(
         crop_rect(panel, base_rect),
         activation_threshold=threshold,
         polarity=polarity,
+        allow_blank=bool(allow_blank and blank_enabled),
+        blank_max_raw_contrast=blank_max_raw,
+        blank_min_confidence=blank_min_conf,
     )
     base["selected_rect"] = base_rect
     if float(base.get("confidence", 0.0)) >= trigger:
@@ -103,6 +109,9 @@ def _decode_slot(panel, rect, recognition):
             crop_rect(panel, candidate_rect),
             activation_threshold=threshold,
             polarity=polarity,
+            allow_blank=bool(allow_blank and blank_enabled),
+            blank_max_raw_contrast=blank_max_raw,
+            blank_min_confidence=blank_min_conf,
         )
         result["selected_rect"] = candidate_rect
         current_score = (
@@ -145,7 +154,10 @@ def read_field(panel, field, recognition):
                 "error": "尚未校正 {}".format(slot.get("name", "slot")),
             }
 
-        result = _decode_slot(panel, rect, recognition)
+        result = _decode_slot(
+            panel, rect, recognition,
+            allow_blank=bool(slot.get("allow_blank", False)),
+        )
         digit_value = result.get("digit")
         if digit_value == "blank" and not bool(slot.get("allow_blank", False)):
             return {
@@ -172,6 +184,9 @@ def read_field(panel, field, recognition):
             "raw_winner": result.get("raw_winner"),
             "pairwise_override": result.get("pairwise_override"),
             "pairwise_adjusted": result.get("pairwise_adjusted", False),
+            "blank_confidence": result.get("blank_confidence", 0.0),
+            "blank_max_raw_contrast": result.get("blank_max_raw_contrast"),
+            "raw_scores": result.get("raw_scores", []),
         })
 
     if any(value is None for value in digits):
@@ -247,10 +262,13 @@ def read_field(panel, field, recognition):
                 "error": "高於合理範圍",
             }
 
+    display_raw = "".join(" " if value == "blank" else str(value) for value in digits)
     return {
         "valid": True,
         "value": value,
         "raw": raw_text,
+        "display_raw": display_raw,
+        "blank_indices": [index for index, item in enumerate(digits) if item == "blank"],
         "confidence": confidence,
         "digits": digits,
         "debug": debug,
@@ -308,12 +326,23 @@ def read_indicator(panel, indicator):
         "informational_only": True,
     }
 
-def classify_lower_display(raw, colon_on, date_order="MD", display_mode="time_only"):
-    """Classify the four-digit lower display.
+def classify_lower_display(
+        raw,
+        colon_on,
+        date_order="MD",
+        display_mode="time_only",
+        digits=None,
+        clock_format="12h",
+        suppress_leading_zero=True,
+        coerce_invalid_leading_digit_to_blank=True,
+        leading_slot_raw_contrast=None,
+        leading_slot_active_min_raw_contrast=0.46):
+    """Interpret the lower four slots as a clock.
 
-    The current thermometer always uses this field as HHMM. The colon is only
-    a blinking visual indicator and is never required to accept a valid time.
-    ``date_order`` is retained for backward compatibility with old configs.
+    For a 12-hour LCD clock, the first hour slot is physically blank for
+    1:00 through 9:59. The decoder may still see pale inactive segments in
+    that empty slot. This function uses both the blank result and the clock
+    domain rule: the first slot may only be blank or the digit 1.
     """
     result = {
         "raw": raw,
@@ -324,46 +353,68 @@ def classify_lower_display(raw, colon_on, date_order="MD", display_mode="time_on
         "valid_date": False,
         "colon_on": colon_on,
         "display_mode": str(display_mode or "time_only"),
+        "clock_format": str(clock_format or "12h"),
+        "leading_blank": False,
+        "leading_digit_coerced": False,
+        "leading_slot_raw_contrast": leading_slot_raw_contrast,
     }
     if raw is None or len(str(raw)) != 4 or not str(raw).isdigit():
         return result
 
     raw = str(raw)
-    first = int(raw[:2])
-    second = int(raw[2:])
-    valid_time = 0 <= first <= 23 and 0 <= second <= 59
-    result["valid_time"] = valid_time
-    if valid_time:
-        result["time"] = "{:02d}:{:02d}".format(first, second)
-
-    mode = str(display_mode or "time_only").lower()
-    if mode in ("time", "time_only", "clock"):
-        # The colon blinks. Its ON/OFF state is informational only.
-        result["mode"] = "time" if valid_time else "transition"
+    digit_list = list(digits or [])
+    first_was_blank = bool(digit_list and digit_list[0] == "blank")
+    first_looks_blank = first_was_blank
+    if leading_slot_raw_contrast is not None:
+        first_looks_blank = bool(
+            first_looks_blank
+            or float(leading_slot_raw_contrast)
+            < float(leading_slot_active_min_raw_contrast)
+        )
+    minute = int(raw[2:])
+    if minute < 0 or minute > 59:
         return result
 
-    # Legacy rotating time/date mode. Kept only so an older configuration can
-    # still be opened, but new calibrations default to time_only.
-    order = str(date_order or "MD").upper()
-    if order == "DM":
-        day, month = first, second
-    else:
-        month, day = first, second
-    valid_date = 1 <= month <= 12 and 1 <= day <= 31
-    result["valid_date"] = valid_date
-    if valid_date:
-        result["date"] = "{:02d}/{:02d}".format(month, day)
+    fmt = str(clock_format or "12h").lower()
+    if fmt in ("12", "12h", "12-hour", "12hour"):
+        first_digit = int(raw[0])
+        second_digit = int(raw[1])
+        pair_hour = int(raw[:2])
+        coerced = False
 
-    if bool(colon_on) and valid_time:
+        if first_looks_blank:
+            hour = second_digit
+        elif 10 <= pair_hour <= 12:
+            hour = pair_hour
+        elif bool(coerce_invalid_leading_digit_to_blank) and 1 <= second_digit <= 9:
+            # In 12-hour mode a nonblank tens slot can only be 1, and only
+            # when the complete hour is 10, 11 or 12. Any other weak/random
+            # reading in slot 1 is safely interpreted as the intended blank.
+            hour = second_digit
+            coerced = True
+        else:
+            hour = pair_hour
+
+        valid_time = 1 <= hour <= 12
+        result["leading_blank"] = bool(first_looks_blank or coerced)
+        result["leading_digit_coerced"] = bool(coerced)
+        if valid_time:
+            if bool(suppress_leading_zero):
+                result["time"] = "{}:{:02d}".format(hour, minute)
+            else:
+                result["time"] = "{:02d}:{:02d}".format(hour, minute)
+            result["valid_time"] = True
+            result["mode"] = "time"
+        return result
+
+    # Backward-compatible 24-hour behavior. Colon blinking remains
+    # informational and is not required for a valid reading.
+    hour = int(raw[:2])
+    valid_time = 0 <= hour <= 23
+    result["valid_time"] = valid_time
+    if valid_time:
+        result["time"] = "{:02d}:{:02d}".format(hour, minute)
         result["mode"] = "time"
-    elif not bool(colon_on) and valid_date and not valid_time:
-        result["mode"] = "date"
-    elif not bool(colon_on) and valid_time and not valid_date:
-        result["mode"] = "time_no_colon"
-    elif not bool(colon_on) and valid_time and valid_date:
-        result["mode"] = "ambiguous"
-    else:
-        result["mode"] = "transition"
     return result
 
 def _field_by_name(config, name):
@@ -386,11 +437,26 @@ def read_panel(panel, config):
     lower_field = fields.get("lower_display", {})
     colon = indicators.get("lower_colon", {})
     lower_config = _field_by_name(config, "lower_display")
+    lower_debug = lower_field.get("debug", [])
+    leading_raw_contrast = None
+    if lower_debug:
+        leading_raw_contrast = lower_debug[0].get("blank_max_raw_contrast")
+
     lower_display = classify_lower_display(
         lower_field.get("value") if lower_field.get("valid") else None,
         colon.get("on") if colon.get("valid") else None,
         date_order=lower_config.get("date_order", "MD"),
         display_mode=lower_config.get("display_mode", "time_only"),
+        digits=lower_field.get("digits"),
+        clock_format=lower_config.get("clock_format", "12h"),
+        suppress_leading_zero=lower_config.get("suppress_leading_zero", True),
+        coerce_invalid_leading_digit_to_blank=lower_config.get(
+            "coerce_invalid_leading_digit_to_blank", True
+        ),
+        leading_slot_raw_contrast=leading_raw_contrast,
+        leading_slot_active_min_raw_contrast=lower_config.get(
+            "leading_slot_active_min_raw_contrast", 0.46
+        ),
     )
 
     valid = all(item.get("valid", False) for item in fields.values())

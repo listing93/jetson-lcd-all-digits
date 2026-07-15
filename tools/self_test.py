@@ -38,6 +38,10 @@ def render_digit(pattern, ghost_value=165, active_value=28):
     return cv2.GaussianBlur(image, (3, 3), 0)
 
 
+def render_blank(ghost_value=165):
+    return render_digit(DIGIT_PATTERNS["blank"], ghost_value=ghost_value)
+
+
 def main():
     print("Python:", sys.version)
     print("OpenCV:", cv2.__version__)
@@ -47,27 +51,63 @@ def main():
     for ghost in (195, 170, 145, 130):
         for digit in range(10):
             image = render_digit(DIGIT_PATTERNS[digit], ghost_value=ghost)
-            result = decode_digit(image, activation_threshold=0.20)
+            result = decode_digit(
+                image, activation_threshold=0.20, allow_blank=False
+            )
             print("ghost={} digit {} -> {} confidence={:.3f}".format(
                 ghost, digit, result.get("digit"),
                 float(result.get("confidence", 0.0))))
             if result.get("digit") != digit:
                 failures.append((ghost, digit, result.get("digit")))
 
-    lower_tests = [
-        ("2056", True, "time", "20:56"),
-        ("2056", False, "time", "20:56"),  # blinking colon OFF
-        ("1014", False, "time", "10:14"),
-        ("2460", False, "transition", None),
-    ]
-    for raw, colon_on, expected_mode, expected_time in lower_tests:
-        result = classify_lower_display(
-            raw, colon_on, display_mode="time_only"
+    for ghost in (205, 185, 165, 145):
+        image = render_blank(ghost_value=ghost)
+        result = decode_digit(
+            image,
+            activation_threshold=0.20,
+            allow_blank=True,
+            blank_max_raw_contrast=0.38,
         )
-        print("lower {} colon={} -> {} {}".format(
-            raw, colon_on, result.get("mode"), result.get("time")))
-        if result.get("mode") != expected_mode or result.get("time") != expected_time:
-            failures.append((raw, result.get("mode"), result.get("time")))
+        print("blank ghost={} -> {} confidence={:.3f} raw={:.3f}".format(
+            ghost, result.get("digit"),
+            float(result.get("confidence", 0.0)),
+            float(result.get("blank_max_raw_contrast", 0.0) or 0.0)))
+        if result.get("digit") != "blank":
+            failures.append(("blank", ghost, result.get("digit")))
+
+    lower_tests = [
+        # raw, colon, digits, expected_mode, expected_time, coerced
+        ("0358", False, ["blank", 3, 5, 8], 0.20, "time", "3:58", False),
+        ("8358", False, [8, 3, 5, 8], 0.70, "time", "3:58", True),
+        ("1358", True, [1, 3, 5, 8], 0.70, "time", "3:58", True),
+        ("1058", False, [1, 0, 5, 8], 0.72, "time", "10:58", False),
+        ("1158", True, [1, 1, 5, 8], 0.72, "time", "11:58", False),
+        ("1258", False, [1, 2, 5, 8], 0.72, "time", "12:58", False),
+        ("1258", False, [1, 2, 5, 8], 0.24, "time", "2:58", False),
+        ("0060", False, ["blank", 0, 6, 0], 0.20, "transition", None, False),
+    ]
+    for raw, colon_on, digits, raw_contrast, expected_mode, expected_time, expected_coerced in lower_tests:
+        result = classify_lower_display(
+            raw,
+            colon_on,
+            display_mode="time_only",
+            digits=digits,
+            clock_format="12h",
+            suppress_leading_zero=True,
+            coerce_invalid_leading_digit_to_blank=True,
+            leading_slot_raw_contrast=raw_contrast,
+            leading_slot_active_min_raw_contrast=0.46,
+        )
+        print("lower {} digits={} colon={} -> {} {} coerced={}".format(
+            raw, digits, colon_on, result.get("mode"),
+            result.get("time"), result.get("leading_digit_coerced")))
+        if (result.get("mode") != expected_mode
+                or result.get("time") != expected_time
+                or bool(result.get("leading_digit_coerced")) != expected_coerced):
+            failures.append((
+                raw, result.get("mode"), result.get("time"),
+                result.get("leading_digit_coerced"),
+            ))
 
     if failures:
         print("SELF TEST FAILED:", failures)

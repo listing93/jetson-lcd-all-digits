@@ -43,7 +43,10 @@
     "roi_search_shift_y_ratio": 0.025,
     "roi_search_expand_ratio": 0.035,
     "manual_slots_lock": true,
-    "decoder_profile": "ghost_resistant_v2"
+    "decoder_profile": "ghost_resistant_v2",
+    "blank_detection_enabled": true,
+    "blank_max_raw_contrast": 0.38,
+    "blank_min_confidence": 0.5
   },
   "temporal": {
     "min_valid_frames": 3,
@@ -194,7 +197,11 @@
           ]
         }
       ],
-      "display_mode": "time_only"
+      "display_mode": "time_only",
+      "clock_format": "12h",
+      "suppress_leading_zero": true,
+      "coerce_invalid_leading_digit_to_blank": true,
+      "leading_slot_active_min_raw_contrast": 0.46
     },
     {
       "name": "humidity_pct",

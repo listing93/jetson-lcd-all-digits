@@ -58,6 +58,45 @@ def _robust_probe_score(darkness, rect):
     return 0.62 * dark_area_mean + 0.38 * q70
 
 
+def _raw_probe_score(gray, rect, background):
+    h, w = gray.shape[:2]
+    x1, y1, x2, y2 = rect
+    xa = max(0, min(w - 1, int(round(x1 * w))))
+    ya = max(0, min(h - 1, int(round(y1 * h))))
+    xb = max(xa + 1, min(w, int(round(x2 * w))))
+    yb = max(ya + 1, min(h, int(round(y2 * h))))
+    roi = gray[ya:yb, xa:xb]
+    if roi.size == 0:
+        return 0.0
+
+    # Active LCD segments are substantially darker than the surrounding LCD
+    # background. Use the lower 45% mean instead of the darkest few pixels so
+    # a border, dust speck or reflection edge cannot create a fake segment.
+    values = np.sort(roi.reshape(-1).astype(np.float32))
+    end = max(1, int(round(len(values) * 0.45)))
+    dark_level = float(np.mean(values[:end]))
+    return float(max(0.0, min(1.0, (background - dark_level) / 255.0)))
+
+
+def _background_level(gray):
+    h, w = gray.shape[:2]
+    mask = np.ones((h, w), dtype=np.uint8)
+    # Exclude both probes for every seven-segment zone. The remaining pixels
+    # are mostly LCD background and provide an absolute brightness reference.
+    for probes in SEGMENT_PROBES:
+        for rect in probes:
+            x1, y1, x2, y2 = rect
+            xa = max(0, min(w - 1, int(round(x1 * w))))
+            ya = max(0, min(h - 1, int(round(y1 * h))))
+            xb = max(xa + 1, min(w, int(round(x2 * w))))
+            yb = max(ya + 1, min(h, int(round(y2 * h))))
+            mask[ya:yb, xa:xb] = 0
+    values = gray[mask > 0]
+    if values.size < 20:
+        values = gray.reshape(-1)
+    return float(np.percentile(values, 68))
+
+
 def _gray_scores(gray):
     gray = cv2.resize(gray, (120, 200), interpolation=cv2.INTER_CUBIC)
     gray = cv2.GaussianBlur(gray, (3, 3), 0)
@@ -71,6 +110,9 @@ def _gray_scores(gray):
 
     scores = []
     probe_scores = []
+    raw_scores = []
+    raw_probe_scores = []
+    background = _background_level(gray)
     for probes in SEGMENT_PROBES:
         values = [_robust_probe_score(darkness, rect) for rect in probes]
         probe_scores.append(values)
@@ -78,7 +120,12 @@ def _gray_scores(gray):
         # one to avoid selecting an isolated dark artifact.
         values = sorted(values, reverse=True)
         scores.append(float(0.78 * values[0] + 0.22 * values[1]))
-    return gray, scores, probe_scores
+
+        raw_values = [_raw_probe_score(gray, rect, background) for rect in probes]
+        raw_probe_scores.append(raw_values)
+        raw_values = sorted(raw_values, reverse=True)
+        raw_scores.append(float(0.72 * raw_values[0] + 0.28 * raw_values[1]))
+    return gray, scores, probe_scores, raw_scores, raw_probe_scores, background
 
 
 def _pattern_cost(scores, pattern):
@@ -191,16 +238,59 @@ def _pairwise_override(scores, candidates):
     return best, None
 
 
-def decode_digit(image, activation_threshold=0.15, polarity="dark_on_light"):
+def decode_digit(
+        image,
+        activation_threshold=0.15,
+        polarity="dark_on_light",
+        allow_blank=False,
+        blank_max_raw_contrast=0.38,
+        blank_min_confidence=0.50):
     del activation_threshold, polarity  # retained for API compatibility
     if image is None or image.size == 0:
         return {"digit": None, "confidence": 0.0, "error": "empty crop"}
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
-    normalized, scores, probe_scores = _gray_scores(gray)
+    normalized, scores, probe_scores, raw_scores, raw_probe_scores, background = _gray_scores(gray)
+
+    # Blank must be handled before the ordinary digit model. A blank LCD slot
+    # may still show all seven pale inactive "ghost" segments. Per-crop
+    # normalization makes those ghosts look dark, so a normal classifier often
+    # calls the blank an 8. Absolute contrast against the LCD background is the
+    # reliable signal: active segments are much darker; inactive ghosts are not.
+    max_raw = float(max(raw_scores)) if raw_scores else 0.0
+    top2_raw = float(np.mean(sorted(raw_scores, reverse=True)[:2])) if raw_scores else 0.0
+    blank_limit = float(blank_max_raw_contrast)
+    blank_margin = blank_limit - max_raw
+    blank_confidence = float(max(0.0, min(1.0, 0.52 + blank_margin / max(0.08, blank_limit))))
+    if bool(allow_blank) and max_raw <= blank_limit and top2_raw <= blank_limit * 0.96:
+        return {
+            "digit": "blank",
+            "confidence": max(float(blank_min_confidence), blank_confidence),
+            "bits": (0, 0, 0, 0, 0, 0, 0),
+            "scores": [float(value) for value in scores],
+            "probe_scores": [[float(value) for value in pair] for pair in probe_scores],
+            "raw_scores": [float(value) for value in raw_scores],
+            "raw_probe_scores": [[float(value) for value in pair] for pair in raw_probe_scores],
+            "blank_confidence": blank_confidence,
+            "blank_max_raw_contrast": max_raw,
+            "background_level": background,
+            "hamming": 0,
+            "model_cost": 0.0,
+            "raw_winner": "blank",
+            "pairwise_override": "absolute_contrast_blank",
+            "pairwise_adjusted": True,
+            "runner_up": None,
+            "runner_up_cost": None,
+            "active_mean": 0.0,
+            "inactive_mean": float(np.mean(scores)) if scores else 0.0,
+            "gray": normalized,
+            "binary": None,
+        }
 
     candidates = []
     for digit, pattern in DIGIT_PATTERNS.items():
+        if digit == "blank":
+            continue
         cost, active_mean, inactive_mean = _pattern_cost(scores, pattern)
         candidates.append((cost, digit, pattern, active_mean, inactive_mean))
     candidates.sort(key=lambda item: item[0])
@@ -233,6 +323,11 @@ def decode_digit(image, activation_threshold=0.15, polarity="dark_on_light"):
         "bits": bits,
         "scores": [float(value) for value in scores],
         "probe_scores": [[float(value) for value in pair] for pair in probe_scores],
+        "raw_scores": [float(value) for value in raw_scores],
+        "raw_probe_scores": [[float(value) for value in pair] for pair in raw_probe_scores],
+        "blank_confidence": blank_confidence,
+        "blank_max_raw_contrast": max_raw,
+        "background_level": background,
         "hamming": sum(int(first != second_value) for first, second_value in zip(bits, pattern)),
         "model_cost": float(best_cost),
         "raw_winner": raw_best[1],
