@@ -96,8 +96,7 @@
             0,
             0,
             0
-          ],
-          "allow_blank": true
+          ]
         },
         {
           "name": "temp_ones",
@@ -237,8 +236,7 @@
             0,
             0,
             0
-          ],
-          "allow_blank": true
+          ]
         },
         {
           "name": "humidity_ones",

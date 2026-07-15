@@ -27,7 +27,12 @@ def main():
     with open(args.config, "r") as handle:
         config = json.load(handle)
 
+    # Remove stale allow_blank flags from every slot first.  Only the first
+    # hour slot may be blank on this 12-hour clock.
     for field in config.get("fields", []):
+        for slot in field.get("slots", []):
+            slot.pop("allow_blank", None)
+
         if field.get("name") == "lower_display":
             field["display_mode"] = "time_only"
             field["clock_format"] = "12h"
@@ -65,7 +70,8 @@ def main():
 
     print("已更新：{}".format(args.config))
     print("備份：{}".format(backup))
-    print("左下欄位已改為 12 小時制；1～9 點允許第一格空白。")
+    print("左下欄位已改為 12 小時制；只有第一個時間格允許空白。")
+    print("溫度與濕度的十位數已強制設為不可空白。")
     print("例如空白、3、5、8 會輸出 3:58；冒號亮滅只作為資訊。")
     return 0
 

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from src.sevenseg import DIGIT_PATTERNS, SEGMENT_RECTS, decode_digit
-from src.reader import classify_lower_display
+from src.reader import classify_lower_display, _slot_allows_blank
 
 
 def render_digit(pattern, ghost_value=165, active_value=28):
@@ -74,6 +74,20 @@ def main():
             float(result.get("blank_max_raw_contrast", 0.0) or 0.0)))
         if result.get("digit") != "blank":
             failures.append(("blank", ghost, result.get("digit")))
+
+    blank_scope_tests = [
+        ({"name": "temperature_c"}, {"allow_blank": True}, 0, False),
+        ({"name": "humidity_pct"}, {"allow_blank": True}, 0, False),
+        ({"name": "lower_display"}, {"allow_blank": True}, 0, True),
+        ({"name": "lower_display"}, {"allow_blank": True}, 1, False),
+        ({"name": "lower_display"}, {}, 0, False),
+    ]
+    for field, slot, index, expected in blank_scope_tests:
+        actual = _slot_allows_blank(field, slot, index)
+        print("blank scope field={} slot={} -> {}".format(
+            field.get("name"), index, actual))
+        if bool(actual) != bool(expected):
+            failures.append(("blank_scope", field.get("name"), index, actual))
 
     lower_tests = [
         # raw, colon, digits, expected_mode, expected_time, coerced

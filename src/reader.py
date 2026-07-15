@@ -127,6 +127,22 @@ def _decode_slot(panel, rect, recognition, allow_blank=False):
     return best
 
 
+
+
+def _slot_allows_blank(field, slot, slot_index):
+    """Allow blank recognition only for the first slot of the 12-hour clock.
+
+    Older configs may accidentally contain ``allow_blank: true`` on
+    temperature or humidity tens digits.  Treating those slots as blank can
+    erase real values such as 25.6 C or 56 percent.  The current device only
+    needs a blank first slot for 1:00 through 9:59.
+    """
+    return bool(
+        field.get("name") == "lower_display"
+        and int(slot_index) == 0
+        and slot.get("allow_blank", False)
+    )
+
 def _normalize_raw_digits(digits, blank_as_zero_indices):
     output = []
     zero_indices = set(int(value) for value in blank_as_zero_indices)
@@ -144,7 +160,7 @@ def read_field(panel, field, recognition):
     debug = []
     min_conf = float(recognition.get("min_digit_confidence", 0.42))
 
-    for slot in field.get("slots", []):
+    for slot_index, slot in enumerate(field.get("slots", [])):
         rect = slot.get("rect")
         if not _valid_rect(rect):
             return {
@@ -154,12 +170,13 @@ def read_field(panel, field, recognition):
                 "error": "尚未校正 {}".format(slot.get("name", "slot")),
             }
 
+        allow_blank = _slot_allows_blank(field, slot, slot_index)
         result = _decode_slot(
             panel, rect, recognition,
-            allow_blank=bool(slot.get("allow_blank", False)),
+            allow_blank=allow_blank,
         )
         digit_value = result.get("digit")
-        if digit_value == "blank" and not bool(slot.get("allow_blank", False)):
+        if digit_value == "blank" and not allow_blank:
             return {
                 "valid": False,
                 "value": None,
