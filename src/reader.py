@@ -46,7 +46,11 @@ def _clamp_rect(rect, image_shape):
 def _candidate_rects(rect, image_shape, recognition):
     base = _clamp_rect(rect, image_shape)
     candidates = [base]
-    if not bool(recognition.get("roi_search_enabled", True)):
+    # Manual per-digit calibration should be treated as authoritative.
+    # Automatic ROI shifting can turn a correctly framed 7 into 3 or 6 into 5.
+    if bool(recognition.get("manual_slots_lock", True)):
+        return candidates
+    if not bool(recognition.get("roi_search_enabled", False)):
         return candidates
 
     x, y, w, h = base
@@ -164,6 +168,10 @@ def read_field(panel, field, recognition):
             "scores": result.get("scores", []),
             "bits": list(result.get("bits", [])),
             "hamming": result.get("hamming"),
+            "runner_up": result.get("runner_up"),
+            "raw_winner": result.get("raw_winner"),
+            "pairwise_override": result.get("pairwise_override"),
+            "pairwise_adjusted": result.get("pairwise_adjusted", False),
         })
 
     if any(value is None for value in digits):
@@ -249,34 +257,64 @@ def read_field(panel, field, recognition):
     }
 
 
+def _dot_strength(darkness):
+    if darkness.size == 0:
+        return 0.0, 0.0
+    values = darkness.reshape(-1)
+    background = float(np.percentile(values, 50))
+    dark_level = float(np.mean(np.sort(values)[int(len(values) * 0.76):]))
+    contrast = max(0.0, dark_level - background)
+    coverage = float(np.mean(values >= background + 0.16))
+    strength = 0.72 * contrast + 0.28 * coverage
+    return float(strength), float(coverage)
+
+
 def read_indicator(panel, indicator):
     rect = indicator.get("rect")
     if not _valid_rect(rect):
         return {
-            "valid": False,
-            "on": None,
-            "occupancy": 0.0,
+            "valid": False, "on": None, "occupancy": 0.0,
             "error": "尚未校正",
         }
     crop = crop_rect(panel, rect)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    _, binary = cv2.threshold(
-        gray,
-        0,
-        255,
-        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
-    )
-    occupancy = float(np.mean(binary > 0))
-    threshold = float(indicator.get("on_threshold", 0.08))
+
+    low = float(np.percentile(gray, 3))
+    high = float(np.percentile(gray, 96))
+    if high - low < 8.0:
+        high = low + 8.0
+    darkness = (high - gray.astype(np.float32)) / (high - low)
+    darkness = np.clip(darkness, 0.0, 1.0)
+
+    height, width = darkness.shape[:2]
+    x1 = int(round(width * 0.10))
+    x2 = max(x1 + 1, int(round(width * 0.90)))
+    middle = max(1, height // 2)
+    top = darkness[0:middle, x1:x2]
+    bottom = darkness[middle:height, x1:x2]
+    top_strength, top_coverage = _dot_strength(top)
+    bottom_strength, bottom_coverage = _dot_strength(bottom)
+
+    threshold = float(indicator.get("contrast_threshold", 0.18))
+    on = bool(top_strength >= threshold and bottom_strength >= threshold)
     return {
         "valid": True,
-        "on": bool(occupancy >= threshold),
-        "occupancy": occupancy,
+        "on": on,
+        "occupancy": float((top_coverage + bottom_coverage) * 0.5),
+        "top_strength": top_strength,
+        "bottom_strength": bottom_strength,
+        "threshold": threshold,
+        "informational_only": True,
     }
 
+def classify_lower_display(raw, colon_on, date_order="MD", display_mode="time_only"):
+    """Classify the four-digit lower display.
 
-def classify_lower_display(raw, colon_on, date_order="MD"):
+    The current thermometer always uses this field as HHMM. The colon is only
+    a blinking visual indicator and is never required to accept a valid time.
+    ``date_order`` is retained for backward compatibility with old configs.
+    """
     result = {
         "raw": raw,
         "mode": "transition",
@@ -285,6 +323,7 @@ def classify_lower_display(raw, colon_on, date_order="MD"):
         "valid_time": False,
         "valid_date": False,
         "colon_on": colon_on,
+        "display_mode": str(display_mode or "time_only"),
     }
     if raw is None or len(str(raw)) != 4 or not str(raw).isdigit():
         return result
@@ -293,18 +332,25 @@ def classify_lower_display(raw, colon_on, date_order="MD"):
     first = int(raw[:2])
     second = int(raw[2:])
     valid_time = 0 <= first <= 23 and 0 <= second <= 59
+    result["valid_time"] = valid_time
+    if valid_time:
+        result["time"] = "{:02d}:{:02d}".format(first, second)
 
+    mode = str(display_mode or "time_only").lower()
+    if mode in ("time", "time_only", "clock"):
+        # The colon blinks. Its ON/OFF state is informational only.
+        result["mode"] = "time" if valid_time else "transition"
+        return result
+
+    # Legacy rotating time/date mode. Kept only so an older configuration can
+    # still be opened, but new calibrations default to time_only.
     order = str(date_order or "MD").upper()
     if order == "DM":
         day, month = first, second
     else:
         month, day = first, second
     valid_date = 1 <= month <= 12 and 1 <= day <= 31
-
-    result["valid_time"] = valid_time
     result["valid_date"] = valid_date
-    if valid_time:
-        result["time"] = "{:02d}:{:02d}".format(first, second)
     if valid_date:
         result["date"] = "{:02d}/{:02d}".format(month, day)
 
@@ -319,7 +365,6 @@ def classify_lower_display(raw, colon_on, date_order="MD"):
     else:
         result["mode"] = "transition"
     return result
-
 
 def _field_by_name(config, name):
     for field in config.get("fields", []):
@@ -345,6 +390,7 @@ def read_panel(panel, config):
         lower_field.get("value") if lower_field.get("valid") else None,
         colon.get("on") if colon.get("valid") else None,
         date_order=lower_config.get("date_order", "MD"),
+        display_mode=lower_config.get("display_mode", "time_only"),
     )
 
     valid = all(item.get("valid", False) for item in fields.values())
@@ -385,8 +431,12 @@ def annotate_panel(panel, config, reading):
 
         value = result.get("value")
         if name == "lower_display":
-            mode = reading.get("lower_display", {}).get("mode", "unknown")
-            label = "lower={} ({})".format(value, mode)
+            lower = reading.get("lower_display", {})
+            time_value = lower.get("time")
+            if time_value:
+                label = "panel_time={}".format(time_value)
+            else:
+                label = "lower={} (invalid time)".format(value)
         else:
             label = "{}={}".format(name, value)
         cv2.putText(
@@ -417,3 +467,73 @@ def annotate_panel(panel, config, reading):
             1,
         )
     return output
+
+def annotate_aggregate_panel(panel, config, aggregate, frame_reading=None):
+    """Draw the burst consensus values on the selected representative frame.
+
+    This prevents the saved picture from showing one frame's raw value while
+    the report shows the multi-frame majority value.
+    """
+    output = panel.copy()
+    fields = aggregate.get("fields", {}) if aggregate else {}
+    agreement = aggregate.get("agreement", {}) if aggregate else {}
+
+    for field in config.get("fields", []):
+        name = field.get("name")
+        if name == "lower_display":
+            value = fields.get("panel_time")
+            label_name = "panel_time"
+        else:
+            value = fields.get(name)
+            label_name = name
+        available = value is not None
+        color = (0, 200, 0) if available else (0, 0, 255)
+
+        first_rect = None
+        for slot in field.get("slots", []):
+            rect = slot.get("rect")
+            if not _valid_rect(rect):
+                continue
+            if first_rect is None:
+                first_rect = rect
+            x, y, w, h = [int(v) for v in rect]
+            cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
+
+        rect = field.get("rect") if _valid_rect(field.get("rect")) else first_rect
+        if rect is None:
+            continue
+        x, y, _, _ = [int(v) for v in rect]
+        ratio = agreement.get(label_name)
+        if ratio is None and name == "lower_display":
+            ratio = agreement.get("lower_display")
+        if ratio is not None:
+            label = "{}={} vote={:.0f}%".format(label_name, value, float(ratio) * 100.0)
+        else:
+            label = "{}={}".format(label_name, value)
+        cv2.putText(
+            output, label, (x, max(20, y - 8)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.54, color, 2,
+        )
+
+    # The colon is allowed to blink. Show its state only as frame metadata.
+    for indicator in config.get("indicators", []):
+        rect = indicator.get("rect")
+        if not _valid_rect(rect):
+            continue
+        state = None
+        if frame_reading:
+            state = frame_reading.get("indicators", {}).get(
+                indicator.get("name"), {}
+            ).get("on")
+        x, y, w, h = [int(v) for v in rect]
+        color = (255, 180, 0) if state else (120, 120, 120)
+        cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
+        text = "colon={} (blink ignored)".format(
+            "ON" if state else "OFF"
+        )
+        cv2.putText(
+            output, text, (x, max(20, y - 5)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.40, color, 1,
+        )
+    return output
+

@@ -33,8 +33,8 @@ def parse_args():
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--camera-fps", type=float, default=10)
     parser.add_argument("--interval", type=float, default=60.0, help="每隔幾秒做一次完整辨識")
-    parser.add_argument("--burst", type=int, default=24, help="每次取幾張影像；預設約涵蓋時間/日期切換週期")
-    parser.add_argument("--burst-fps", type=float, default=2.0, help="burst 內每秒取幾張")
+    parser.add_argument("--burst", type=int, default=24, help="每次取幾張影像；用多幀投票降低七段數字誤判")
+    parser.add_argument("--burst-fps", type=float, default=3.0, help="burst 內每秒取幾張")
     parser.add_argument("--retries", type=int, default=2, help="未通過時立即重拍次數")
     parser.add_argument("--no-report", action="store_true", help="停止時不要自動產生報告")
     parser.add_argument("--no-save-main-image", action="store_true", help="每次監測不保存主要辨識圖片")
@@ -69,6 +69,8 @@ def make_record(aggregate, image_path=None):
         "dark_failed_frames": breakdown.get("dark_failed_frames", 0),
         "digit_failed_frames": breakdown.get("digit_failed_frames", 0),
         "transition_frames": aggregate.get("transition_frames", 0),
+        "colon_on_frames": aggregate.get("colon_on_frames", 0),
+        "colon_off_frames": aggregate.get("colon_off_frames", 0),
         "lower_mode_counts": _json_text(aggregate.get("lower_mode_counts", {})),
         "registration_frames": breakdown.get("registration_frames", 0),
         "auto_frames": breakdown.get("auto_frames", 0),
@@ -169,14 +171,14 @@ def main():
                 csv_order.extend([field["name"], field["name"] + "_agreement"])
             csv_order.extend([
                 "panel_time", "panel_time_agreement",
-                "panel_date", "panel_date_agreement",
             ])
             csv_order.extend([item["name"] for item in config.get("indicators", [])])
             csv_order.extend([
                 "valid_frames", "readable_frames", "quality_pass_frames", "total_frames",
                 "panel_not_found_frames", "blur_failed_frames", "glare_failed_frames",
                 "dark_failed_frames", "digit_failed_frames",
-                "transition_frames", "lower_mode_counts",
+                "transition_frames", "colon_on_frames", "colon_off_frames",
+                "lower_mode_counts",
                 "registration_frames", "auto_frames", "fallback_frames", "marker_frames",
                 "field_failures", "low_agreement_fields", "image_path",
             ])

@@ -6,7 +6,7 @@ import datetime
 
 from .panel import locate_panel, warp_panel
 from .quality import quality_metrics, acceptable
-from .reader import read_panel, annotate_panel
+from .reader import read_panel, annotate_panel, annotate_aggregate_panel
 
 
 def _quality_reasons(metrics, quality_cfg):
@@ -97,6 +97,18 @@ def _field_names(results):
     return names
 
 
+def _choose_consensus(observations):
+    """Choose a majority value; break count ties by summed confidence."""
+    if not observations:
+        return None, 0, 0.0
+    counts = Counter(value for value, _ in observations)
+    weights = {}
+    for value, confidence in observations:
+        weights[value] = weights.get(value, 0.0) + float(confidence or 0.0)
+    value = max(counts.keys(), key=lambda item: (counts[item], weights.get(item, 0.0)))
+    return value, counts[value], weights.get(value, 0.0)
+
+
 def _aggregate_regular_fields(results):
     fields = {}
     agreement = {}
@@ -105,20 +117,22 @@ def _aggregate_regular_fields(results):
     for name in _field_names(results):
         if name == "lower_display":
             continue
-        values = []
+        observations = []
         for item in results:
             field = item.get("reading", {}).get("fields", {}).get(name, {})
             if field.get("valid") and field.get("value") is not None:
-                values.append(field.get("value"))
-        if not values:
+                observations.append((
+                    field.get("value"),
+                    float(field.get("confidence", 0.0) or 0.0),
+                ))
+        if not observations:
             continue
-        value, count = Counter(values).most_common(1)[0]
+        value, count, _ = _choose_consensus(observations)
         fields[name] = value
-        agreement[name] = float(count) / float(len(values))
-        supporting_frames[name] = len(values)
+        agreement[name] = float(count) / float(len(observations))
+        supporting_frames[name] = len(observations)
 
     return fields, agreement, supporting_frames
-
 
 def _minutes_from_midnight(value):
     try:
@@ -137,11 +151,16 @@ def _time_distance_minutes(first, second):
     return min(distance, 1440 - distance)
 
 
-def _aggregate_lower_display(results, config, now=None):
-    now = now or datetime.datetime.now()
-    temporal = config.get("temporal", {})
-    tolerance = int(temporal.get("system_time_tolerance_minutes", 20))
+def _lower_display_mode(config):
+    for field in config.get("fields", []):
+        if field.get("name") == "lower_display":
+            return str(field.get("display_mode", "time_only")).lower()
+    return "time_only"
 
+
+def _aggregate_lower_display(results, config, now=None):
+    del now
+    display_mode = _lower_display_mode(config)
     entries = []
     for item in results:
         reading = item.get("reading", {})
@@ -152,106 +171,65 @@ def _aggregate_lower_display(results, config, now=None):
         raw = lower_field.get("value")
         if raw is None:
             continue
-        entry = dict(lower)
-        entry["raw"] = str(raw)
-        entry["confidence"] = float(lower_field.get("confidence", 0.0))
+        raw = str(raw)
+        entry = {
+            "raw": raw,
+            "confidence": float(lower_field.get("confidence", 0.0) or 0.0),
+            "colon_on": lower.get("colon_on"),
+            "mode": lower.get("mode", "transition"),
+            "time": lower.get("time"),
+        }
         entries.append(entry)
 
-    mode_counts = Counter(entry.get("mode", "transition") for entry in entries)
-    transition_frames = sum(
-        1 for entry in entries
-        if entry.get("mode") in ("transition", "unknown")
-    )
+    time_observations = []
+    raw_observations = []
+    mode_counts = Counter()
+    transition_frames = 0
+    colon_on_frames = 0
+    colon_off_frames = 0
 
-    time_candidates = []
-    date_candidates = []
-    ambiguous = []
     for entry in entries:
-        mode = entry.get("mode")
-        if mode == "time" and entry.get("time"):
-            time_candidates.append(entry.get("time"))
-        elif mode == "date" and entry.get("date"):
-            date_candidates.append(entry.get("date"))
-        elif mode == "time_no_colon" and entry.get("time"):
-            time_candidates.append(entry.get("time"))
-        elif mode == "ambiguous":
-            ambiguous.append(entry)
+        raw_observations.append((entry.get("raw"), entry.get("confidence", 0.0)))
+        colon_on = bool(entry.get("colon_on"))
+        if colon_on:
+            colon_on_frames += 1
+        else:
+            colon_off_frames += 1
 
-    most_time = None
-    if time_candidates:
-        most_time = Counter(time_candidates).most_common(1)[0][0]
-
-    current_date = now.strftime("%m/%d")
-    current_time = now.strftime("%H:%M")
-
-    for entry in ambiguous:
         time_value = entry.get("time")
-        date_value = entry.get("date")
-        raw = entry.get("raw")
-
-        # If a colon-on time was observed, a different four-digit value in the
-        # same burst is normally the rotating date page.
-        if most_time is not None and time_value != most_time and date_value:
-            date_candidates.append(date_value)
-            continue
-
-        if date_value == current_date:
-            date_candidates.append(date_value)
-            continue
-
-        if time_value and _time_distance_minutes(time_value, current_time) <= tolerance:
-            time_candidates.append(time_value)
-            continue
-
-        # Keep an unresolved value out of both votes rather than forcing a guess.
-        _ = raw
+        if time_value:
+            time_observations.append((time_value, entry.get("confidence", 0.0)))
+            mode_counts["time_colon_on" if colon_on else "time_colon_off"] += 1
+        else:
+            transition_frames += 1
+            mode_counts["invalid_time"] += 1
 
     panel_time = None
     time_agreement = 0.0
-    if time_candidates:
-        panel_time, count = Counter(time_candidates).most_common(1)[0]
-        time_agreement = float(count) / float(len(time_candidates))
+    if time_observations:
+        panel_time, count, _ = _choose_consensus(time_observations)
+        time_agreement = float(count) / float(len(time_observations))
 
-    panel_date = None
-    date_agreement = 0.0
-    if date_candidates:
-        panel_date, count = Counter(date_candidates).most_common(1)[0]
-        date_agreement = float(count) / float(len(date_candidates))
-
-    # If only ambiguous values exist, use the system date/time solely as a
-    # tie-breaker. The result remains a confidence estimate, not ground truth.
-    if panel_time is None and panel_date is None and ambiguous:
-        raw_counts = Counter(entry.get("raw") for entry in ambiguous)
-        raw_value, raw_count = raw_counts.most_common(1)[0]
-        sample = next(entry for entry in ambiguous if entry.get("raw") == raw_value)
-        if sample.get("date") == current_date:
-            panel_date = sample.get("date")
-            date_agreement = float(raw_count) / float(len(ambiguous))
-        elif sample.get("time") and _time_distance_minutes(
-            sample.get("time"), current_time
-        ) <= tolerance:
-            panel_time = sample.get("time")
-            time_agreement = float(raw_count) / float(len(ambiguous))
-
-    raw_values = [entry.get("raw") for entry in entries]
     raw_mode = None
     raw_agreement = 0.0
-    if raw_values:
-        raw_mode, raw_count = Counter(raw_values).most_common(1)[0]
-        raw_agreement = float(raw_count) / float(len(raw_values))
+    if raw_observations:
+        raw_mode, raw_count, _ = _choose_consensus(raw_observations)
+        raw_agreement = float(raw_count) / float(len(raw_observations))
 
     return {
+        "display_mode": display_mode,
         "panel_time": panel_time,
-        "panel_date": panel_date,
+        "panel_date": None,
         "time_agreement": time_agreement,
-        "date_agreement": date_agreement,
+        "date_agreement": 0.0,
         "lower_display": raw_mode,
         "lower_display_agreement": raw_agreement,
         "lower_readable_frames": len(entries),
         "transition_frames": transition_frames,
+        "colon_on_frames": colon_on_frames,
+        "colon_off_frames": colon_off_frames,
         "mode_counts": dict(mode_counts),
     }
-
 
 def _aggregate_indicators(results):
     indicators = {}
@@ -349,7 +327,7 @@ def _reason_details(breakdown, valid_frames, total_frames, min_valid_frames, low
         ("glare_failed_frames", "反光過多"),
         ("dark_failed_frames", "畫面過暗"),
         ("digit_failed_frames", "數字欄位未完整辨識"),
-        ("transition_frames", "時間／日期切換過渡畫面"),
+        ("transition_frames", "時間欄位格式無效"),
     ]
     for key, label in labels:
         count = int(breakdown.get(key, 0) or 0)
@@ -376,12 +354,8 @@ def _reason_details(breakdown, valid_frames, total_frames, min_valid_frames, low
     if low_agreement:
         details.append("多幀一致率不足：{}".format("、".join(low_agreement)))
 
-    if not lower.get("panel_time") and not lower.get("panel_date"):
-        details.append("左下四位顯示無法判斷為時間或日期")
-    elif not lower.get("panel_time"):
-        details.append("本次 burst 未取得可確認的時間畫面")
-    elif not lower.get("panel_date"):
-        details.append("本次 burst 未取得可確認的日期畫面")
+    if not lower.get("panel_time"):
+        details.append("左下四位數無法解析為有效時間（HH:MM）")
 
     if not details:
         details.append("沒有偵測到明確失敗原因")
@@ -416,17 +390,12 @@ def _confidence_score(results, reference_fields, reference_agreement, lower, con
     agreement_values = list(reference_agreement.values())
     if lower.get("time_agreement", 0.0) > 0:
         agreement_values.append(lower.get("time_agreement"))
-    if lower.get("date_agreement", 0.0) > 0:
-        agreement_values.append(lower.get("date_agreement"))
     agreement = (
         sum(agreement_values) / float(len(agreement_values))
         if agreement_values else 0.0
     )
 
-    require_both = bool(
-        config.get("temporal", {}).get("require_both_time_and_date", True)
-    )
-    expected = 4.0 if require_both else 3.0
+    expected = 3.0
     available = 0.0
     if "temperature_c" in reference_fields:
         available += 1.0
@@ -434,10 +403,6 @@ def _confidence_score(results, reference_fields, reference_agreement, lower, con
         available += 1.0
     if lower.get("panel_time"):
         available += 1.0
-    if lower.get("panel_date"):
-        available += 1.0
-    if not require_both and (lower.get("panel_time") or lower.get("panel_date")):
-        available = min(available, 3.0)
     completeness = min(1.0, available / expected)
 
     readable = float(sum(
@@ -490,31 +455,18 @@ def aggregate_results(results, min_agreement_ratio=0.60, min_valid_frames=3, con
         reference_fields["panel_time"] = lower.get("panel_time")
         reference_agreement["panel_time"] = lower.get("time_agreement", 0.0)
         field_support["panel_time"] = lower.get("lower_readable_frames", 0)
-    if lower.get("panel_date"):
-        reference_fields["panel_date"] = lower.get("panel_date")
-        reference_agreement["panel_date"] = lower.get("date_agreement", 0.0)
-        field_support["panel_date"] = lower.get("lower_readable_frames", 0)
     if lower.get("lower_display"):
         reference_fields["lower_display"] = lower.get("lower_display")
         reference_agreement["lower_display"] = lower.get(
-            "lower_display_agreement",
-            0.0,
+            "lower_display_agreement", 0.0
         )
         field_support["lower_display"] = lower.get("lower_readable_frames", 0)
 
     enough_valid = len(valid_results) >= int(min_valid_frames)
-    require_both = bool(
-        config.get("temporal", {}).get("require_both_time_and_date", True)
-    )
-    lower_ok = (
-        bool(lower.get("panel_time") and lower.get("panel_date"))
-        if require_both
-        else bool(lower.get("panel_time") or lower.get("panel_date"))
-    )
     required_values = (
         "temperature_c" in reference_fields
         and "humidity_pct" in reference_fields
-        and lower_ok
+        and bool(lower.get("panel_time"))
     )
     agreement_fields = {
         name: ratio for name, ratio in reference_agreement.items()
@@ -529,7 +481,7 @@ def aggregate_results(results, min_agreement_ratio=0.60, min_valid_frames=3, con
     if not enough_valid:
         reason = "有效畫面不足：{}/{}".format(len(valid_results), len(results))
     elif not required_values:
-        reason = "溫度、濕度或左下時間／日期欄位不足"
+        reason = "溫度、濕度或時間欄位不足"
     elif not agreement_ok:
         reason = "多幀結果未達一致門檻"
     else:
@@ -549,14 +501,10 @@ def aggregate_results(results, min_agreement_ratio=0.60, min_valid_frames=3, con
         lower=lower,
     )
     confidence_score, confidence_level, score_components = _confidence_score(
-        results,
-        reference_fields,
-        agreement_fields,
-        lower,
-        config,
+        results, reference_fields, agreement_fields, lower, config
     )
 
-    return {
+    output = {
         "accepted": accepted,
         "reference_only": bool((not accepted) and reference_fields),
         "reason": reason,
@@ -576,13 +524,40 @@ def aggregate_results(results, min_agreement_ratio=0.60, min_valid_frames=3, con
         "failure_breakdown": breakdown,
         "lower_mode_counts": lower.get("mode_counts", {}),
         "transition_frames": lower.get("transition_frames", 0),
-        "best": _best_result(results),
+        "colon_on_frames": lower.get("colon_on_frames", 0),
+        "colon_off_frames": lower.get("colon_off_frames", 0),
     }
 
+    best = _best_result(results, reference_fields)
+    if best is not None:
+        best = dict(best)
+        if best.get("panel") is not None:
+            best["annotated"] = annotate_aggregate_panel(
+                best.get("panel"), config, output, best.get("reading", {})
+            )
+    output["best"] = best
+    return output
 
-def _best_result(results):
+
+def _best_result(results, consensus_fields=None):
     if not results:
         return None
+    consensus_fields = consensus_fields or {}
+
+    def matching_count(item):
+        reading = item.get("reading", {})
+        fields = reading.get("fields", {})
+        count = 0
+        for name in ("temperature_c", "humidity_pct"):
+            expected = consensus_fields.get(name)
+            actual = fields.get(name, {}).get("value")
+            if expected is not None and actual == expected:
+                count += 1
+        expected_time = consensus_fields.get("panel_time")
+        actual_time = reading.get("lower_display", {}).get("time")
+        if expected_time is not None and actual_time == expected_time:
+            count += 1
+        return count
 
     def score(item):
         reading = item.get("reading", {})
@@ -590,20 +565,15 @@ def _best_result(results):
         valid_field_count = sum(
             1 for field in fields.values() if field.get("valid")
         )
-        lower_mode = reading.get("lower_display", {}).get("mode")
-        stable_lower = 1 if lower_mode in ("time", "date", "time_no_colon") else 0
         locator_mode = item.get("locator_mode")
         locator_rank = {
-            "markers": 4,
-            "registration": 3,
-            "auto": 2,
-            "fallback": 1,
-            "none": 0,
+            "markers": 4, "registration": 3, "auto": 2,
+            "fallback": 1, "none": 0,
         }.get(locator_mode, 0)
         return (
+            matching_count(item),
             1 if item.get("valid") else 0,
             1 if reading.get("valid") else 0,
-            stable_lower,
             valid_field_count,
             locator_rank,
             float(reading.get("confidence", 0.0) or 0.0),

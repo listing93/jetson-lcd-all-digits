@@ -47,7 +47,7 @@ def _json_value(value, default):
 def _status(row):
     if _parse_bool(row.get("accepted")):
         return "已接受", "ok"
-    if any(_has_value(row.get(name)) for name in ("temperature_c", "panel_time", "panel_date", "humidity_pct")):
+    if any(_has_value(row.get(name)) for name in ("temperature_c", "panel_time", "humidity_pct")):
         return "參考值", "reference"
     return "未辨識", "bad"
 
@@ -120,9 +120,12 @@ def _write_text_report(path, rows):
             handle.write("拍攝時間：{}\n".format(row.get("timestamp") or "—"))
             handle.write("溫度：{} °C\n".format(row.get("temperature_c") or "—"))
             handle.write("面板時間：{}\n".format(row.get("panel_time") or "—"))
-            handle.write("面板日期：{}\n".format(row.get("panel_date") or "—"))
             handle.write("濕度：{} %\n".format(row.get("humidity_pct") or "—"))
-            handle.write("切換過渡畫面：{} 張\n".format(row.get("transition_frames") or "0"))
+            handle.write("無效時間畫面：{} 張\n".format(row.get("transition_frames") or "0"))
+            handle.write("冒號亮起／熄滅：{}／{} 張（不影響時間判讀）\n".format(
+                row.get("colon_on_frames") or "0",
+                row.get("colon_off_frames") or "0",
+            ))
             handle.write("狀態：{}\n".format(status))
             handle.write("辨識可信度：{} / 100（{}）\n".format(
                 row.get("confidence_score") or "0",
@@ -172,9 +175,9 @@ def _write_html_report(path, rows):
     <div class="badge {status_class}">{status}</div>
     <div class="value"><span>溫度</span><strong>{temperature}</strong><small>°C</small></div>
     <div class="value"><span>面板時間</span><strong>{panel_time}</strong></div>
-    <div class="value"><span>面板日期</span><strong>{panel_date}</strong></div>
     <div class="value"><span>濕度</span><strong>{humidity}</strong><small>%</small></div>
-    <div class="value"><span>切換過渡</span><strong>{transition_frames}</strong><small>張</small></div>
+    <div class="value"><span>無效時間幀</span><strong>{transition_frames}</strong><small>張</small></div>
+    <div class="value"><span>冒號亮／滅</span><strong>{colon_on_frames}/{colon_off_frames}</strong><small>張</small></div>
     <div class="score-box {score_class}">
       <div class="score-title">辨識可信度</div>
       <div class="score-number">{score}<small>/100</small></div>
@@ -195,9 +198,10 @@ def _write_html_report(path, rows):
             status=status_text,
             temperature=_safe(row.get("temperature_c")),
             panel_time=_safe(row.get("panel_time")),
-            panel_date=_safe(row.get("panel_date")),
             humidity=_safe(row.get("humidity_pct")),
             transition_frames=_safe(row.get("transition_frames") or "0"),
+            colon_on_frames=_safe(row.get("colon_on_frames") or "0"),
+            colon_off_frames=_safe(row.get("colon_off_frames") or "0"),
             score_class=score_class,
             score=_safe(score),
             score_level=_safe(score_level),
@@ -249,7 +253,7 @@ h1 {{ margin: 0 0 8px; }}
 </head>
 <body>
 <h1>Jetson LCD 監控紀錄</h1>
-<div class="disclaimer"><strong>分數說明：</strong>「辨識可信度」依多幀一致率、欄位完整度、可讀畫面比例、畫質通過比例、正式有效畫面比例與面板追蹤比例估算；沒有人工標註真值時，不能把它視為真正的準確率。</div>
+<div class="disclaimer"><strong>分數說明：</strong>「辨識可信度」依多幀一致率、欄位完整度、可讀畫面比例、畫質通過比例、正式有效畫面比例與面板追蹤比例估算；沒有人工標註真值時，不能把它視為真正的準確率。時間冒號會閃爍，亮或滅都不影響 HH:MM 判讀。</div>
 {cards}
 </body>
 </html>""".format(cards="".join(cards) or "<p>沒有監控紀錄。</p>")

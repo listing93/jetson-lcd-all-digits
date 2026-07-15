@@ -22,8 +22,8 @@ def parse_args():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--camera-fps", type=float, default=10)
-    parser.add_argument("--burst", type=int, default=24)
-    parser.add_argument("--burst-fps", type=float, default=2)
+    parser.add_argument("--burst", type=int, default=12)
+    parser.add_argument("--burst-fps", type=float, default=3)
     parser.add_argument("--show", action="store_true")
     return parser.parse_args()
 
