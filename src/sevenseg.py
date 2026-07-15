@@ -4,7 +4,7 @@ from __future__ import print_function
 import cv2
 import numpy as np
 
-# 順序：A, B, C, D, E, F, G
+# A, B, C, D, E, F, G
 DIGIT_PATTERNS = {
     "blank": (0, 0, 0, 0, 0, 0, 0),
     0: (1, 1, 1, 1, 1, 1, 0),
@@ -19,142 +19,115 @@ DIGIT_PATTERNS = {
     9: (1, 1, 1, 1, 0, 1, 1),
 }
 
-# 此溫濕度計的線段較寬、呈梯形，左右直線比一般七段字更靠內。
-# 取樣區刻意避開數字格邊緣，因此數字框可以互相稍微重疊，卻不會
-# 讀到鄰近數字。
+# Narrow inner sampling zones. They deliberately avoid the crop borders and
+# segment intersections, where LCD ghosting and perspective errors are worst.
 SEGMENT_RECTS = (
-    (0.24, 0.05, 0.76, 0.17),  # A
-    (0.57, 0.16, 0.79, 0.43),  # B
-    (0.57, 0.57, 0.79, 0.84),  # C
-    (0.24, 0.83, 0.76, 0.95),  # D
-    (0.21, 0.57, 0.43, 0.84),  # E
-    (0.21, 0.16, 0.43, 0.43),  # F
-    (0.24, 0.44, 0.76, 0.56),  # G
+    (0.25, 0.06, 0.75, 0.145),  # A
+    (0.70, 0.20, 0.84, 0.405),  # B
+    (0.70, 0.595, 0.84, 0.80),  # C
+    (0.25, 0.855, 0.75, 0.94),  # D
+    (0.16, 0.595, 0.30, 0.80),  # E
+    (0.16, 0.20, 0.30, 0.405),  # F
+    (0.25, 0.455, 0.75, 0.545), # G
 )
 
 
-def _binarize(gray, inverse=True):
+def _gray_scores(gray):
     gray = cv2.resize(gray, (120, 200), interpolation=cv2.INTER_CUBIC)
-    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(6, 6))
-    gray = clahe.apply(gray)
     gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    method = cv2.THRESH_BINARY_INV if inverse else cv2.THRESH_BINARY
-    binary = cv2.adaptiveThreshold(
-        gray,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        method,
-        31,
-        6,
-    )
-    # 不使用較強的 opening，避免把較淡或較細的 LCD 線段刪掉。
-    binary = cv2.morphologyEx(
-        binary,
-        cv2.MORPH_CLOSE,
-        np.ones((3, 3), np.uint8),
-        iterations=1,
-    )
-    return gray, binary
 
+    # Percentile normalization is much less sensitive to the pale inactive
+    # LCD segments than adaptive thresholding.
+    low = float(np.percentile(gray, 4))
+    high = float(np.percentile(gray, 94))
+    if high - low < 8.0:
+        high = low + 8.0
+    darkness = (high - gray.astype(np.float32)) / (high - low)
+    darkness = np.clip(darkness, 0.0, 1.0)
 
-def _segment_scores(binary):
-    height, width = binary.shape[:2]
+    h, w = darkness.shape[:2]
     scores = []
     for x1, y1, x2, y2 in SEGMENT_RECTS:
-        xa, ya = int(x1 * width), int(y1 * height)
-        xb, yb = int(x2 * width), int(y2 * height)
-        roi = binary[ya:yb, xa:xb]
-        scores.append(float(np.mean(roi > 0)) if roi.size else 0.0)
-    return scores
+        xa, ya = int(round(x1 * w)), int(round(y1 * h))
+        xb, yb = int(round(x2 * w)), int(round(y2 * h))
+        roi = darkness[ya:yb, xa:xb]
+        if roi.size == 0:
+            scores.append(0.0)
+        else:
+            # Median of the darker half reduces influence from reflections.
+            values = np.sort(roi.reshape(-1))
+            start = int(len(values) * 0.50)
+            scores.append(float(np.mean(values[start:])))
+    return gray, scores
 
 
-def _decode_scores(scores, activation_threshold):
-    bits = tuple(1 if value >= activation_threshold else 0 for value in scores)
-    best_digit = None
-    best_hamming = 99
-    best_distance = 1e9
+def _pattern_cost(scores, pattern):
+    values = np.asarray(scores, dtype=np.float32)
+    active = values[np.asarray(pattern, dtype=bool)]
+    inactive = values[~np.asarray(pattern, dtype=bool)]
 
-    for digit, pattern in DIGIT_PATTERNS.items():
-        hamming = sum(int(a != b) for a, b in zip(bits, pattern))
-        distance = 0.0
-        for value, expected in zip(scores, pattern):
-            # 實際 LCD 中啟用線段通常約 0.25～0.60；未啟用線段接近 0。
-            target = 0.38 if expected else 0.03
-            distance += abs(value - target)
-        distance /= 7.0
-        if hamming < best_hamming or (
-            hamming == best_hamming and distance < best_distance
-        ):
-            best_digit = digit
-            best_hamming = hamming
-            best_distance = distance
+    if len(active) == 0:
+        active_mean = 0.0
+    else:
+        active_mean = float(np.mean(active))
+    inactive_mean = float(np.mean(inactive)) if len(inactive) else 0.0
 
-    margins = [abs(value - activation_threshold) for value in scores]
-    margin_score = min(
-        1.0,
-        (sum(margins) / 7.0) / max(activation_threshold, 0.05),
+    # Active segments must be darker than inactive ones. For 8 there are no
+    # inactive segments, so use absolute darkness instead.
+    if len(inactive) and active_mean <= inactive_mean:
+        return 10.0 + (inactive_mean - active_mean), active_mean, inactive_mean
+
+    active_var = float(np.mean((active - active_mean) ** 2)) if len(active) else 1.0
+    inactive_var = (
+        float(np.mean((inactive - inactive_mean) ** 2)) if len(inactive) else 0.0
     )
-    confidence = max(
-        0.0,
-        1.0 - 0.26 * best_hamming - 0.85 * best_distance,
-    )
-    confidence = 0.70 * confidence + 0.30 * margin_score
-    return best_digit, float(confidence), bits, int(best_hamming)
+
+    if len(inactive):
+        separation = max(0.001, active_mean - inactive_mean)
+        cost = active_var + inactive_var + 0.06 / separation
+    else:
+        # Digit 8 should have all seven segments consistently dark.
+        cost = active_var + max(0.0, 0.52 - active_mean) * 1.6 + 0.10
+
+    return float(cost), active_mean, inactive_mean
 
 
-def decode_digit(
-    image,
-    activation_threshold=0.15,
-    polarity="dark_on_light",
-):
+def decode_digit(image, activation_threshold=0.15, polarity="dark_on_light"):
+    del activation_threshold, polarity  # retained for API compatibility
     if image is None or image.size == 0:
         return {"digit": None, "confidence": 0.0, "error": "empty crop"}
 
-    gray = (
-        cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        if image.ndim == 3
-        else image.copy()
-    )
-
-    polarity = str(polarity or "dark_on_light").lower()
-    if polarity == "dark_on_light":
-        inverse_options = (True,)
-    elif polarity == "light_on_dark":
-        inverse_options = (False,)
-    else:
-        inverse_options = (True, False)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
+    normalized, scores = _gray_scores(gray)
 
     candidates = []
-    for inverse in inverse_options:
-        normalized, binary = _binarize(gray, inverse=inverse)
-        scores = _segment_scores(binary)
-        digit, confidence, bits, hamming = _decode_scores(
-            scores,
-            float(activation_threshold),
-        )
-        foreground_ratio = float(np.mean(binary > 0))
-        candidates.append({
-            "digit": digit,
-            "confidence": confidence,
-            "bits": bits,
-            "scores": scores,
-            "hamming": hamming,
-            "inverse": inverse,
-            "foreground_ratio": foreground_ratio,
-            "gray": normalized,
-            "binary": binary,
-        })
+    for digit, pattern in DIGIT_PATTERNS.items():
+        cost, active_mean, inactive_mean = _pattern_cost(scores, pattern)
+        candidates.append((cost, digit, pattern, active_mean, inactive_mean))
+    candidates.sort(key=lambda item: item[0])
 
-    def candidate_key(item):
-        # 正常七段數字的前景通常不會超過整格的一半。
-        occupancy_penalty = max(
-            0.0,
-            item["foreground_ratio"] - 0.42,
-        ) * 12.0
-        return (
-            item["hamming"] + occupancy_penalty,
-            -item["confidence"],
-        )
+    best = candidates[0]
+    second = candidates[1]
+    best_cost, digit, pattern, active_mean, inactive_mean = best
+    gap = max(0.0, second[0] - best_cost)
+    separation = max(0.0, active_mean - inactive_mean)
 
-    candidates.sort(key=candidate_key)
-    return candidates[0]
+    # Confidence combines model separation and distance from the runner-up.
+    confidence = 0.30 + 0.48 * min(1.0, gap / 0.45) + 0.22 * min(1.0, separation / 0.35)
+    confidence = float(max(0.0, min(1.0, confidence)))
+    bits = tuple(1 if v >= (inactive_mean + active_mean) / 2.0 else 0 for v in scores)
+
+    return {
+        "digit": digit,
+        "confidence": confidence,
+        "bits": bits,
+        "scores": [float(v) for v in scores],
+        "hamming": sum(int(a != b) for a, b in zip(bits, pattern)),
+        "model_cost": float(best_cost),
+        "runner_up": second[1],
+        "runner_up_cost": float(second[0]),
+        "active_mean": float(active_mean),
+        "inactive_mean": float(inactive_mean),
+        "gray": normalized,
+        "binary": None,
+    }
