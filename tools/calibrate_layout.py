@@ -148,7 +148,7 @@ def main():
     if quad is None:
         quad=manual_points(frame)
     if quad is None: return 1
-    pw=int(config['panel']['width']); ph=int(config['panel']['height']); panel=warp_panel(frame,quad,pw,ph)
+    pw=int(config['panel']['width']); ph=int(config['panel']['height']); panel, _ = warp_panel(frame,quad,pw,ph)
     cv2.imwrite('calibration_frame.jpg',frame); cv2.imwrite('calibration_panel.jpg',panel)
     os.makedirs('config',exist_ok=True); cv2.imwrite(config['panel'].get('reference_image','config/reference_frame.jpg'),frame)
     fh,fw=frame.shape[:2]; config['panel']['fallback_quad_norm']=[[float(x)/fw,float(y)/fh] for x,y in quad]
