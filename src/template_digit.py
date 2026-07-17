@@ -222,3 +222,162 @@ def compare_template_pair(
         "slot": slot_name,
         "labels": label_results,
     }
+
+
+def compare_template_labels(
+    image,
+    template_root,
+    slot_name,
+    labels=None,
+    top_k=3,
+):
+    """Compare one ROI against any requested template labels.
+
+    When labels is None, automatically discovers numeric label folders under:
+        <template_root>/<slot_name>/0 ... 9
+    """
+    if labels is None:
+        slot_folder = os.path.join(template_root, str(slot_name))
+        labels = []
+        if os.path.isdir(slot_folder):
+            for name in sorted(os.listdir(slot_folder)):
+                folder = os.path.join(slot_folder, name)
+                if os.path.isdir(folder) and str(name).isdigit():
+                    value = int(name)
+                    if 0 <= value <= 9:
+                        labels.append(value)
+
+    return compare_template_pair(
+        image,
+        template_root=template_root,
+        slot_name=slot_name,
+        labels=labels,
+        top_k=top_k,
+    )
+
+
+def _top_fraction_mean(region, fraction=0.30):
+    values = region.reshape(-1).astype(np.float32)
+    if values.size == 0:
+        return 0.0
+    count = max(1, int(round(values.size * float(fraction))))
+    values.sort()
+    return float(np.mean(values[-count:]))
+
+
+def _segment_feature(darkness, binary, pair):
+    height, width = darkness.shape
+
+    def region(x1, y1, x2, y2):
+        left = max(0, min(width - 1, int(round(x1 * width))))
+        right = max(left + 1, min(width, int(round(x2 * width))))
+        top = max(0, min(height - 1, int(round(y1 * height))))
+        bottom = max(top + 1, min(height, int(round(y2 * height))))
+        return darkness[top:bottom, left:right], binary[top:bottom, left:right]
+
+    if set(pair) == set([6, 8]):
+        # B segment: upper-right vertical stroke.
+        target_dark, target_bin = region(0.60, 0.10, 0.98, 0.50)
+        # C segment: lower-right stroke, normally lit in both 6 and 8.
+        ref_dark, ref_bin = region(0.60, 0.52, 0.98, 0.94)
+    elif set(pair) == set([1, 7]):
+        # A segment: top horizontal stroke.
+        target_dark, target_bin = region(0.12, 0.00, 0.88, 0.24)
+        # Right-side strokes are normally lit in both 1 and 7.
+        ref1_dark, ref1_bin = region(0.60, 0.10, 0.98, 0.50)
+        ref2_dark, ref2_bin = region(0.60, 0.52, 0.98, 0.94)
+        ref_dark = np.concatenate(
+            [ref1_dark.reshape(-1), ref2_dark.reshape(-1)]
+        ).reshape(1, -1)
+        ref_bin = np.concatenate(
+            [ref1_bin.reshape(-1), ref2_bin.reshape(-1)]
+        ).reshape(1, -1)
+    else:
+        raise ValueError("unsupported pair")
+
+    target_strength = (
+        0.72 * _top_fraction_mean(target_dark, 0.30)
+        + 0.28 * float(np.mean(target_bin))
+    )
+    ref_strength = (
+        0.72 * _top_fraction_mean(ref_dark, 0.30)
+        + 0.28 * float(np.mean(ref_bin))
+    )
+
+    return float(target_strength / max(ref_strength, 0.08))
+
+
+def compare_discriminative_pair(
+    image,
+    template_root,
+    slot_name,
+    labels,
+    top_k=5,
+):
+    pair = tuple(int(value) for value in labels)
+    if set(pair) not in (set([1, 7]), set([6, 8])):
+        return {
+            "valid": False,
+            "reason": "only 1/7 and 6/8 are supported",
+        }
+
+    query_dark, query_binary = _preprocess(image)
+    query_feature = _segment_feature(query_dark, query_binary, pair)
+
+    label_results = {}
+    for label in pair:
+        templates = _load_label_templates(
+            template_root, slot_name, str(label)
+        )
+        distances = []
+        features = []
+
+        for template in templates:
+            feature = _segment_feature(
+                template["dark"],
+                template["binary"],
+                pair,
+            )
+            features.append(feature)
+            distances.append(abs(query_feature - feature))
+
+        if not distances:
+            continue
+
+        distances.sort()
+        count = min(max(1, int(top_k)), len(distances))
+        aggregate_distance = float(np.mean(distances[:count]))
+
+        label_results[str(label)] = {
+            "distance": aggregate_distance,
+            "median_feature": float(np.median(features)),
+            "template_count": len(features),
+        }
+
+    if len(label_results) < 2:
+        return {
+            "valid": False,
+            "reason": "pair templates are incomplete",
+            "labels": label_results,
+        }
+
+    ranking = sorted(
+        label_results.items(),
+        key=lambda item: item[1]["distance"],
+    )
+    best_label, best_info = ranking[0]
+    second_label, second_info = ranking[1]
+
+    best_distance = float(best_info["distance"])
+    second_distance = float(second_info["distance"])
+    margin = second_distance - best_distance
+
+    return {
+        "valid": True,
+        "digit": int(best_label),
+        "runner_up": int(second_label),
+        "query_feature": float(query_feature),
+        "distance": best_distance,
+        "margin": float(margin),
+        "labels": label_results,
+    }

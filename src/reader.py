@@ -9,7 +9,7 @@ import numpy as np
 
 from .sevenseg import decode_digit
 from .cnn_digit import decode_digit_cnn
-from .template_digit import compare_template_pair
+from .template_digit import compare_template_labels, compare_discriminative_pair
 
 
 def load_config(path):
@@ -111,12 +111,9 @@ def _decode_one_crop(crop, recognition, allow_blank):
 
 
 
-def _template_pair_for_digit(digit):
-    if digit in (1, 7):
-        return (1, 7)
-    if digit in (6, 8):
-        return (6, 8)
-    return None
+def _known_confusion_pair(first, second):
+    pair = set([first, second])
+    return pair == set([1, 7]) or pair == set([6, 8])
 
 
 def _apply_template_override(crop, result, recognition, slot_name):
@@ -127,25 +124,28 @@ def _apply_template_override(crop, result, recognition, slot_name):
     if slot_name not in enabled_slots:
         return result
 
-    digit = result.get("digit")
-    pair = _template_pair_for_digit(digit)
-    if pair is None:
-        return result
-
     template_root = recognition.get("template_root", "templates")
     top_k = int(recognition.get("template_top_k", 3))
-    match = compare_template_pair(
+    labels = recognition.get(
+        "template_labels",
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    )
+
+    match = compare_template_labels(
         crop,
         template_root=template_root,
         slot_name=slot_name,
-        labels=pair,
+        labels=labels,
         top_k=top_k,
     )
 
+    original_digit = result.get("digit")
+    matched_digit = match.get("digit")
+
     result["template_checked"] = True
-    result["template_pair"] = list(pair)
+    result["template_labels"] = list(labels)
     result["template_valid"] = bool(match.get("valid", False))
-    result["template_result"] = match.get("digit")
+    result["template_result"] = matched_digit
     result["template_score"] = float(match.get("score", 0.0))
     result["template_margin"] = float(match.get("margin", 0.0))
     result["template_best"] = match.get("best_template")
@@ -156,28 +156,100 @@ def _apply_template_override(crop, result, recognition, slot_name):
         result["template_reason"] = match.get("reason")
         return result
 
-    min_score = float(recognition.get("template_min_score", 0.66))
-    min_margin = float(recognition.get("template_min_margin", 0.025))
-    matched_digit = match.get("digit")
+    score = float(match.get("score", 0.0))
+    margin = float(match.get("margin", 0.0))
 
-    # Only resolve the known 1/7 and 6/8 ambiguity.  It never changes a
-    # different digit such as 2, 3, 4, 5 or 9.
+    # Lower thresholds are allowed for the two known LCD ambiguities.
+    if _known_confusion_pair(original_digit, matched_digit):
+        min_score = float(
+            recognition.get("template_pair_min_score", 0.66)
+        )
+        min_margin = float(
+            recognition.get("template_pair_min_margin", 0.025)
+        )
+    else:
+        # All other corrections require stronger template evidence.
+        min_score = float(
+            recognition.get("template_full_min_score", 0.72)
+        )
+        min_margin = float(
+            recognition.get("template_full_min_margin", 0.040)
+        )
+
     if (
-        matched_digit in pair
-        and matched_digit != digit
-        and float(match.get("score", 0.0)) >= min_score
-        and float(match.get("margin", 0.0)) >= min_margin
+        matched_digit is not None
+        and matched_digit != original_digit
+        and score >= min_score
+        and margin >= min_margin
     ):
-        result["digit_before_template"] = digit
+        result["digit_before_template"] = original_digit
         result["digit"] = int(matched_digit)
         result["confidence_before_template"] = float(
             result.get("confidence", 0.0)
         )
         result["confidence"] = max(
             float(result.get("confidence", 0.0)),
-            float(match.get("score", 0.0)),
+            score,
         )
         result["template_override"] = True
+    elif matched_digit == original_digit:
+        result["confidence"] = max(
+            float(result.get("confidence", 0.0)),
+            score,
+        )
+
+    # Whole-image similarity is dominated by the six segments shared by
+    # 6 and 8. Re-check the one segment that actually separates them.
+    current_digit = result.get("digit")
+    if current_digit in (6, 8):
+        pair = (6, 8)
+    elif current_digit in (1, 7):
+        pair = (1, 7)
+    else:
+        pair = None
+
+    if pair is not None:
+        discriminative = compare_discriminative_pair(
+            crop,
+            template_root=template_root,
+            slot_name=slot_name,
+            labels=pair,
+            top_k=int(
+                recognition.get(
+                    "template_segment_top_k", 5
+                )
+            ),
+        )
+
+        result["segment_template_checked"] = True
+        result["segment_template_valid"] = bool(
+            discriminative.get("valid", False)
+        )
+        result["segment_template_result"] =             discriminative.get("digit")
+        result["segment_template_margin"] = float(
+            discriminative.get("margin", 0.0)
+        )
+        result["segment_template_feature"] =             discriminative.get("query_feature")
+        result["segment_template_details"] =             discriminative.get("labels", {})
+        result["segment_template_override"] = False
+
+        segment_margin = float(
+            recognition.get("template_segment_min_margin", 0.045)
+        )
+        segment_digit = discriminative.get("digit")
+
+        if (
+            discriminative.get("valid", False)
+            and segment_digit in pair
+            and segment_digit != result.get("digit")
+            and float(discriminative.get("margin", 0.0))
+                >= segment_margin
+        ):
+            if result.get("digit_before_template") is None:
+                result["digit_before_template"] = result.get("digit")
+            result["digit"] = int(segment_digit)
+            result["segment_template_override"] = True
+            result["template_override"] = True
 
     return result
 
@@ -296,13 +368,31 @@ def read_field(panel, field, recognition):
             "cnn_probabilities": result.get("cnn_probabilities", {}),
             "template_checked": result.get("template_checked", False),
             "template_valid": result.get("template_valid", False),
-            "template_pair": result.get("template_pair"),
+            "template_labels": result.get("template_labels"),
             "template_result": result.get("template_result"),
             "template_score": result.get("template_score"),
             "template_margin": result.get("template_margin"),
             "template_best": result.get("template_best"),
             "template_override": result.get("template_override", False),
             "digit_before_template": result.get("digit_before_template"),
+            "segment_template_checked": result.get(
+                "segment_template_checked", False
+            ),
+            "segment_template_valid": result.get(
+                "segment_template_valid", False
+            ),
+            "segment_template_result": result.get(
+                "segment_template_result"
+            ),
+            "segment_template_margin": result.get(
+                "segment_template_margin"
+            ),
+            "segment_template_feature": result.get(
+                "segment_template_feature"
+            ),
+            "segment_template_override": result.get(
+                "segment_template_override", False
+            ),
         })
 
     if any(value is None for value in digits):
