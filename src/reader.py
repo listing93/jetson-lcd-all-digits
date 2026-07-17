@@ -9,6 +9,7 @@ import numpy as np
 
 from .sevenseg import decode_digit
 from .cnn_digit import decode_digit_cnn
+from .template_digit import compare_template_pair
 
 
 def load_config(path):
@@ -109,11 +110,87 @@ def _decode_one_crop(crop, recognition, allow_blank):
     )
 
 
-def _decode_slot(panel, rect, recognition, allow_blank=False):
+
+def _template_pair_for_digit(digit):
+    if digit in (1, 7):
+        return (1, 7)
+    if digit in (6, 8):
+        return (6, 8)
+    return None
+
+
+def _apply_template_override(crop, result, recognition, slot_name):
+    if not bool(recognition.get("template_matching_enabled", False)):
+        return result
+
+    enabled_slots = recognition.get("template_slots", ["lower_4"])
+    if slot_name not in enabled_slots:
+        return result
+
+    digit = result.get("digit")
+    pair = _template_pair_for_digit(digit)
+    if pair is None:
+        return result
+
+    template_root = recognition.get("template_root", "templates")
+    top_k = int(recognition.get("template_top_k", 3))
+    match = compare_template_pair(
+        crop,
+        template_root=template_root,
+        slot_name=slot_name,
+        labels=pair,
+        top_k=top_k,
+    )
+
+    result["template_checked"] = True
+    result["template_pair"] = list(pair)
+    result["template_valid"] = bool(match.get("valid", False))
+    result["template_result"] = match.get("digit")
+    result["template_score"] = float(match.get("score", 0.0))
+    result["template_margin"] = float(match.get("margin", 0.0))
+    result["template_best"] = match.get("best_template")
+    result["template_details"] = match.get("labels", {})
+    result["template_override"] = False
+
+    if not match.get("valid", False):
+        result["template_reason"] = match.get("reason")
+        return result
+
+    min_score = float(recognition.get("template_min_score", 0.66))
+    min_margin = float(recognition.get("template_min_margin", 0.025))
+    matched_digit = match.get("digit")
+
+    # Only resolve the known 1/7 and 6/8 ambiguity.  It never changes a
+    # different digit such as 2, 3, 4, 5 or 9.
+    if (
+        matched_digit in pair
+        and matched_digit != digit
+        and float(match.get("score", 0.0)) >= min_score
+        and float(match.get("margin", 0.0)) >= min_margin
+    ):
+        result["digit_before_template"] = digit
+        result["digit"] = int(matched_digit)
+        result["confidence_before_template"] = float(
+            result.get("confidence", 0.0)
+        )
+        result["confidence"] = max(
+            float(result.get("confidence", 0.0)),
+            float(match.get("score", 0.0)),
+        )
+        result["template_override"] = True
+
+    return result
+
+
+def _decode_slot(panel, rect, recognition, allow_blank=False, slot_name=None):
     trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
     base_rect = _clamp_rect(rect, panel.shape)
+    base_crop = crop_rect(panel, base_rect)
     base = _decode_one_crop(
-        crop_rect(panel, base_rect), recognition, allow_blank
+        base_crop, recognition, allow_blank
+    )
+    base = _apply_template_override(
+        base_crop, base, recognition, slot_name
     )
     base["selected_rect"] = base_rect
     if float(base.get("confidence", 0.0)) >= trigger:
@@ -121,8 +198,12 @@ def _decode_slot(panel, rect, recognition, allow_blank=False):
 
     best = base
     for candidate_rect in _candidate_rects(rect, panel.shape, recognition)[1:]:
+        candidate_crop = crop_rect(panel, candidate_rect)
         result = _decode_one_crop(
-            crop_rect(panel, candidate_rect), recognition, allow_blank
+            candidate_crop, recognition, allow_blank
+        )
+        result = _apply_template_override(
+            candidate_crop, result, recognition, slot_name
         )
         result["selected_rect"] = candidate_rect
         current_score = float(result.get("confidence", 0.0))
@@ -179,6 +260,7 @@ def read_field(panel, field, recognition):
         result = _decode_slot(
             panel, rect, recognition,
             allow_blank=allow_blank,
+            slot_name=slot.get("name"),
         )
         digit_value = result.get("digit")
         if digit_value == "blank" and not allow_blank:
@@ -212,6 +294,15 @@ def read_field(panel, field, recognition):
             "backend": result.get("backend", recognition.get("digit_backend", "sevenseg")),
             "cnn_margin": result.get("cnn_margin"),
             "cnn_probabilities": result.get("cnn_probabilities", {}),
+            "template_checked": result.get("template_checked", False),
+            "template_valid": result.get("template_valid", False),
+            "template_pair": result.get("template_pair"),
+            "template_result": result.get("template_result"),
+            "template_score": result.get("template_score"),
+            "template_margin": result.get("template_margin"),
+            "template_best": result.get("template_best"),
+            "template_override": result.get("template_override", False),
+            "digit_before_template": result.get("digit_before_template"),
         })
 
     if any(value is None for value in digits):
