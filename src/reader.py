@@ -2,11 +2,13 @@
 from __future__ import print_function
 
 import json
+import os
 
 import cv2
 import numpy as np
 
 from .sevenseg import decode_digit
+from .cnn_digit import decode_digit_cnn
 
 
 def load_config(path):
@@ -82,22 +84,36 @@ def _candidate_rects(rect, image_shape, recognition):
     return candidates
 
 
-def _decode_slot(panel, rect, recognition, allow_blank=False):
+def _decode_one_crop(crop, recognition, allow_blank):
+    backend = str(recognition.get("digit_backend", "sevenseg")).lower()
+    if backend == "cnn":
+        model_path = recognition.get(
+            "cnn_model_path", "models/tiny7seg_cnn_weights.npz"
+        )
+        return decode_digit_cnn(
+            crop, model_path=model_path, allow_blank=allow_blank
+        )
+
     threshold = float(recognition.get("segment_activation_threshold", 0.15))
     polarity = recognition.get("digit_polarity", "dark_on_light")
-    trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
     blank_enabled = bool(recognition.get("blank_detection_enabled", True))
     blank_max_raw = float(recognition.get("blank_max_raw_contrast", 0.38))
     blank_min_conf = float(recognition.get("blank_min_confidence", 0.50))
-
-    base_rect = _clamp_rect(rect, panel.shape)
-    base = decode_digit(
-        crop_rect(panel, base_rect),
+    return decode_digit(
+        crop,
         activation_threshold=threshold,
         polarity=polarity,
         allow_blank=bool(allow_blank and blank_enabled),
         blank_max_raw_contrast=blank_max_raw,
         blank_min_confidence=blank_min_conf,
+    )
+
+
+def _decode_slot(panel, rect, recognition, allow_blank=False):
+    trigger = float(recognition.get("roi_search_trigger_confidence", 0.68))
+    base_rect = _clamp_rect(rect, panel.shape)
+    base = _decode_one_crop(
+        crop_rect(panel, base_rect), recognition, allow_blank
     )
     base["selected_rect"] = base_rect
     if float(base.get("confidence", 0.0)) >= trigger:
@@ -105,23 +121,12 @@ def _decode_slot(panel, rect, recognition, allow_blank=False):
 
     best = base
     for candidate_rect in _candidate_rects(rect, panel.shape, recognition)[1:]:
-        result = decode_digit(
-            crop_rect(panel, candidate_rect),
-            activation_threshold=threshold,
-            polarity=polarity,
-            allow_blank=bool(allow_blank and blank_enabled),
-            blank_max_raw_contrast=blank_max_raw,
-            blank_min_confidence=blank_min_conf,
+        result = _decode_one_crop(
+            crop_rect(panel, candidate_rect), recognition, allow_blank
         )
         result["selected_rect"] = candidate_rect
-        current_score = (
-            float(result.get("confidence", 0.0)),
-            -int(result.get("hamming", 99) or 99),
-        )
-        best_score = (
-            float(best.get("confidence", 0.0)),
-            -int(best.get("hamming", 99) or 99),
-        )
+        current_score = float(result.get("confidence", 0.0))
+        best_score = float(best.get("confidence", 0.0))
         if current_score > best_score:
             best = result
     return best
@@ -204,6 +209,9 @@ def read_field(panel, field, recognition):
             "blank_confidence": result.get("blank_confidence", 0.0),
             "blank_max_raw_contrast": result.get("blank_max_raw_contrast"),
             "raw_scores": result.get("raw_scores", []),
+            "backend": result.get("backend", recognition.get("digit_backend", "sevenseg")),
+            "cnn_margin": result.get("cnn_margin"),
+            "cnn_probabilities": result.get("cnn_probabilities", {}),
         })
 
     if any(value is None for value in digits):
