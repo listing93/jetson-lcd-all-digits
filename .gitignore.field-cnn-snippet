@@ -1,0 +1,5 @@
+# Field CNN local datasets and trained artifacts
+datasets/field_cnn/images/
+datasets/field_cnn/panels/
+models/field_cnn/*.pt
+models/field_cnn/*.onnx
